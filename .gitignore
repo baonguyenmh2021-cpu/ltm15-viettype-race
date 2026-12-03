@@ -38,3 +38,8 @@ dist/
 # Operating system
 .DS_Store
 Thumbs.db
+# LTM15 runtime data
+/data/db/
+/data/logs/
+/data/temp/
+/data/texts/

@@ -1,0 +1,5 @@
+# LTM15 - VietType Race
+# Python 3.12.10
+
+# Core application uses Python standard library.
+# PostgreSQL dependencies will be added after approval.
