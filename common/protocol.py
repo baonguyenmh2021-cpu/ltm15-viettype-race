@@ -16,6 +16,7 @@ TCP stream buffering is implemented separately in N01.9.
 import json
 import math
 import re
+from collections.abc import Iterator
 
 from dataclasses import dataclass
 from typing import Final
@@ -522,3 +523,142 @@ def decode_discovery(
         command=command,
         payload=_decode_json(content),
     )
+
+
+
+# ==================================================
+# 10. TCP STREAM FRAMING
+# ==================================================
+#
+# Adapted from:
+# BTN7 - Group 12 - protocol.py - split_lines()
+#
+# Improvements:
+# - Preserve incomplete frames between recv() calls.
+# - Split bytes before UTF-8 decoding.
+# - Enforce the VTRP frame size limit.
+# - Preserve valid frames before an oversized frame.
+# - Discard incomplete data on EOF.
+
+
+class LineTooLong(ProtocolError):
+    """Raised when a TCP frame exceeds the byte limit."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            DraftErrorCode.MESSAGE_TOO_LARGE,
+            "TCP frame exceeds byte limit.",
+        )
+
+
+class FrameBuffer:
+    """Incremental TCP stream frame parser.
+
+    Each TCP connection owns one FrameBuffer.
+    Only the receive worker may access it.
+
+    Consume each feed() iterator completely before
+    calling feed() again.
+    """
+
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+        self._closed = False
+
+    @property
+    def pending_bytes(self) -> int:
+        """Number of bytes waiting for a complete frame."""
+
+        return len(self._buffer)
+
+    @property
+    def closed(self) -> bool:
+        """Return whether the buffer has been closed."""
+
+        return self._closed
+
+    def feed(
+        self,
+        chunk: bytes,
+    ) -> Iterator[bytes]:
+        """Accept received bytes and yield complete frames.
+
+        Returned frames do not include the final LF.
+        Incomplete frames remain in the internal buffer.
+
+        The buffer does not decode UTF-8 or parse JSON.
+        """
+
+        if self._closed:
+            raise RuntimeError(
+                "Frame buffer is closed."
+            )
+
+        if not isinstance(chunk, bytes):
+            raise TypeError(
+                "Expected bytes."
+            )
+
+        offset = 0
+
+        while offset < len(chunk):
+
+            # Find the next LF in the received chunk.
+            idx = chunk.find(
+                FRAME_DELIMITER,
+                offset,
+            )
+
+            # No LF: retain the remaining bytes.
+            end = len(chunk) if idx == -1 else idx
+
+            incoming_size = end - offset
+
+            frame_size = (
+                len(self._buffer)
+                + incoming_size
+            )
+
+            # Check size before extending the buffer.
+            if frame_size > MAX_TCP_FRAME_BYTES:
+
+                self._buffer.clear()
+                self._closed = True
+
+                raise LineTooLong()
+
+            self._buffer.extend(
+                chunk[offset:end]
+            )
+
+            # Wait for the next recv() call.
+            if idx == -1:
+                return
+
+            # A complete frame has been received.
+            frame = bytes(self._buffer)
+
+            self._buffer.clear()
+
+            offset = (
+                idx + len(FRAME_DELIMITER)
+            )
+
+            yield frame
+
+    def finish(self) -> int:
+        """Close the buffer and discard incomplete data.
+
+        Call this when recv() returns b'' or when
+        the receive worker terminates.
+
+        Returns the number of discarded bytes.
+        Repeated calls are safe.
+        """
+
+        discarded = len(self._buffer)
+
+        self._buffer.clear()
+        self._closed = True
+
+        return discarded
