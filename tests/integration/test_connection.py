@@ -46,7 +46,10 @@ class TestConnectionIntegration(unittest.TestCase):
         self.port = self.find_available_port()
 
         self.temp_dir = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp_dir.cleanup)
+
+        self.addCleanup(
+            self.temp_dir.cleanup
+        )
 
         self.log_path = (
             Path(self.temp_dir.name) / "server.log"
@@ -108,6 +111,7 @@ class TestConnectionIntegration(unittest.TestCase):
                 )
 
             if expected in self.read_server_log():
+
                 return
 
             time.sleep(0.05)
@@ -127,6 +131,7 @@ class TestConnectionIntegration(unittest.TestCase):
     def stop_server(self):
 
         if self.process.poll() is not None:
+
             return
 
         self.process.terminate()
@@ -138,6 +143,7 @@ class TestConnectionIntegration(unittest.TestCase):
         except subprocess.TimeoutExpired:
 
             self.process.kill()
+
             self.process.wait(timeout=5)
 
     # ==============================================
@@ -182,6 +188,7 @@ class TestConnectionIntegration(unittest.TestCase):
             if not chunk:
 
                 if body:
+
                     self.fail(
                         "Incomplete response at EOF."
                     )
@@ -254,6 +261,12 @@ class TestConnectionIntegration(unittest.TestCase):
         )
 
     def assert_peer_closed(self, client):
+        """
+        Accept EOF or connection termination errors.
+
+        Windows may report ConnectionAbortedError
+        (WinError 10053) instead of ConnectionResetError.
+        """
 
         try:
 
@@ -262,7 +275,11 @@ class TestConnectionIntegration(unittest.TestCase):
                 b"",
             )
 
-        except ConnectionResetError:
+        except (
+            ConnectionResetError,
+            ConnectionAbortedError,
+        ):
+
             pass
 
     def assert_server_alive(self):
@@ -282,7 +299,7 @@ class TestConnectionIntegration(unittest.TestCase):
             )
 
     # ==============================================
-    # IT01 - HELLO
+    # IT01 - VALID HELLO
     # ==============================================
 
     def test_valid_hello(self):
@@ -331,14 +348,18 @@ class TestConnectionIntegration(unittest.TestCase):
             frames = b"".join(
                 self.hello_frame(request_id)
                 for request_id in (
-                    "r1", "r2", "r3"
+                    "r1",
+                    "r2",
+                    "r3",
                 )
             )
 
             client.sendall(frames)
 
             for request_id in (
-                "r1", "r2", "r3"
+                "r1",
+                "r2",
+                "r3",
             ):
 
                 response = self.read_response(
@@ -371,7 +392,9 @@ class TestConnectionIntegration(unittest.TestCase):
 
         for index, client in enumerate(clients):
 
-            response = self.read_response(client)
+            response = self.read_response(
+                client
+            )
 
             self.assert_hello_response(
                 response,
@@ -391,6 +414,8 @@ class TestConnectionIntegration(unittest.TestCase):
             for _ in range(3)
         ]
 
+        # Verify all admitted clients.
+
         for index, client in enumerate(clients):
 
             self.exchange_hello(
@@ -398,32 +423,55 @@ class TestConnectionIntegration(unittest.TestCase):
                 f"active-{index}",
             )
 
+        # The fourth client must be rejected.
+
         with self.connect_client() as rejected:
 
             self.assert_peer_closed(rejected)
 
+        self.assert_server_alive()
+
         # Release one admitted connection.
 
-        clients[0].shutdown(socket.SHUT_RDWR)
+        clients[0].shutdown(
+            socket.SHUT_RDWR
+        )
+
         clients[0].close()
+
+        # Connection cleanup is asynchronous.
+        # Retry until the server releases the slot.
 
         deadline = time.monotonic() + 5
 
         while time.monotonic() < deadline:
+
+            self.assert_server_alive()
 
             with self.connect_client() as replacement:
 
                 try:
 
                     replacement.sendall(
-                        self.hello_frame("replacement")
+                        self.hello_frame(
+                            "replacement"
+                        )
                     )
 
                     response = self.read_response(
                         replacement
                     )
 
-                except ConnectionResetError:
+                except (
+                    ConnectionResetError,
+                    ConnectionAbortedError,
+                    BrokenPipeError,
+                ):
+
+                    # A connection may be rejected
+                    # before the old slot is released.
+                    #
+                    # Windows can report WinError 10053.
 
                     response = None
 
@@ -441,7 +489,8 @@ class TestConnectionIntegration(unittest.TestCase):
         else:
 
             self.fail(
-                "Connection slot was not released."
+                "Connection slot was not released.\n"
+                + self.read_server_log()
             )
 
         # Other clients must remain connected.
@@ -455,6 +504,8 @@ class TestConnectionIntegration(unittest.TestCase):
             clients[2],
             "still-active-2",
         )
+
+        self.assert_server_alive()
 
     # ==============================================
     # IT06 - INVALID JSON
@@ -549,4 +600,5 @@ class TestConnectionIntegration(unittest.TestCase):
 
 
 if __name__ == "__main__":
+
     unittest.main()
