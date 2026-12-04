@@ -105,6 +105,8 @@ def handle_message(
 
         return
 
+    # Validate protocol version.
+
     if message.payload["version"] != PROTOCOL_VERSION:
 
         connection.close(
@@ -112,6 +114,8 @@ def handle_message(
         )
 
         return
+
+    # Build diagnostic HELLO response.
 
     response = encode_message(
         ServerMessage.OK,
@@ -170,6 +174,7 @@ def run_with_discovery(
     Run TCP and UDP services in one process.
 
     Start TCP first, then UDP discovery.
+
     Stop both services when either service fails
     or the user interrupts the main thread.
     """
@@ -177,6 +182,10 @@ def run_with_discovery(
     failures: Queue[
         tuple[str, Exception]
     ] = Queue()
+
+    # ----------------------------------------------
+    # 4.1. Service execution
+    # ----------------------------------------------
 
     def run_service(
         name: str,
@@ -197,6 +206,10 @@ def run_with_discovery(
                 "%s service failed",
                 name,
             )
+
+    # ----------------------------------------------
+    # 4.2. Wait until service is ready
+    # ----------------------------------------------
 
     def wait_until_ready(
         service: TCPServer | UDPDiscoveryServer,
@@ -233,6 +246,10 @@ def run_with_discovery(
         raise RuntimeError(
             f"{thread.name} startup timed out."
         )
+
+    # ----------------------------------------------
+    # 4.3. Create service threads
+    # ----------------------------------------------
 
     tcp_thread = threading.Thread(
         target=run_service,
@@ -311,6 +328,7 @@ def run_with_discovery(
         )
 
         udp_server.stop()
+
         tcp_server.stop()
 
         # ------------------------------------------
@@ -325,6 +343,7 @@ def run_with_discovery(
         for thread in threads:
 
             if thread.ident is None:
+
                 continue
 
             remaining = max(
@@ -349,8 +368,8 @@ def run_with_discovery(
                 + ", ".join(active_threads)
             )
 
-        # Both service threads have stopped,
-        # so no additional failures can be queued.
+        # Both service threads have stopped.
+        # No additional failures can be queued.
 
         if not failures.empty():
 
@@ -400,6 +419,10 @@ def main(
 
     try:
 
+        # ------------------------------------------
+        # 5.1. Initialize TCP server.
+        # ------------------------------------------
+
         tcp_server = TCPServer(
             config=config,
             on_message=handle_message,
@@ -407,7 +430,7 @@ def main(
         )
 
         # ------------------------------------------
-        # TCP-only mode.
+        # 5.2. TCP-only mode.
         # ------------------------------------------
 
         if config.udp_port is None:
@@ -419,7 +442,7 @@ def main(
             tcp_server.serve_forever()
 
         # ------------------------------------------
-        # TCP + UDP mode.
+        # 5.3. TCP + UDP mode.
         # ------------------------------------------
 
         else:
@@ -434,17 +457,32 @@ def main(
                 config.server_name,
             )
 
+            LOGGER.info(
+                "Simulated UDP loss: %.1f%%",
+                config.loss * 100,
+            )
+
+            # Create exactly one UDP discovery server.
+            # Packet loss simulation is configured here.
+
             udp_server = UDPDiscoveryServer(
                 host=config.host,
                 udp_port=config.udp_port,
                 tcp_port=config.port,
                 server_name=config.server_name,
+                loss=config.loss,
             )
+
+            # Start and supervise both services.
 
             run_with_discovery(
                 tcp_server,
                 udp_server,
             )
+
+    # ----------------------------------------------
+    # 5.4. User-requested shutdown
+    # ----------------------------------------------
 
     except KeyboardInterrupt:
 
@@ -454,6 +492,10 @@ def main(
 
         return 0
 
+    # ----------------------------------------------
+    # 5.5. Network errors
+    # ----------------------------------------------
+
     except OSError:
 
         LOGGER.exception(
@@ -461,6 +503,10 @@ def main(
         )
 
         return 1
+
+    # ----------------------------------------------
+    # 5.6. Unexpected errors
+    # ----------------------------------------------
 
     except Exception:
 
@@ -472,6 +518,10 @@ def main(
 
     return 0
 
+
+# ==================================================
+# 6. MODULE EXECUTION
+# ==================================================
 
 if __name__ == "__main__":
 

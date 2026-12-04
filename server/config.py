@@ -41,6 +41,7 @@ class ServerConfig:
 
     udp_port: int | None = None
     server_name: str = "VietType Race"
+    loss: float = 0.0
 
     @property
     def discovery_enabled(self) -> bool:
@@ -141,6 +142,23 @@ def valid_server_name(value: str) -> str:
 # 3. COMMAND-LINE ARGUMENTS
 # ==================================================
 
+def valid_loss(value: str) -> float:
+    """Validate simulated UDP packet loss."""
+
+    try:
+        loss = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "Loss must be a number."
+        ) from None
+
+    if not 0.0 <= loss <= 1.0:
+        raise argparse.ArgumentTypeError(
+            "Loss must be between 0 and 1."
+        )
+
+    return loss
+
 def parse_server_args(
     argv: Sequence[str] | None = None,
 ) -> ServerConfig:
@@ -190,7 +208,22 @@ def parse_server_args(
         help="Server name advertised in HERE messages.",
     )
 
+    parser.add_argument(
+        "--loss",
+        type=valid_loss,
+        default=0.0,
+        help=(
+            "Simulated UDP HERE packet loss "
+            "probability between 0 and 1."
+        ),
+    )
+
     args = parser.parse_args(argv)
+
+    if args.loss > 0 and args.udp_port is None:
+        parser.error(
+            "--loss requires --udp-port."
+        )
 
     return ServerConfig(
         host=args.host,
@@ -198,4 +231,5 @@ def parse_server_args(
         max_clients=args.max_client,
         udp_port=args.udp_port,
         server_name=args.server_name,
+        loss=args.loss,
     )

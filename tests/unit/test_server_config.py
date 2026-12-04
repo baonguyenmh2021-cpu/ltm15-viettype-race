@@ -28,9 +28,7 @@ class TestServerConfig(unittest.TestCase):
 
         with redirect_stderr(io.StringIO()):
 
-            with self.assertRaises(
-                SystemExit
-            ) as context:
+            with self.assertRaises(SystemExit) as context:
 
                 parse_server_args(args)
 
@@ -39,9 +37,7 @@ class TestServerConfig(unittest.TestCase):
             2,
         )
 
-    # ==============================================
     # CFG01 - TCP-only compatibility
-    # ==============================================
 
     def test_tcp_only_defaults(self):
 
@@ -54,32 +50,23 @@ class TestServerConfig(unittest.TestCase):
             DEFAULT_SERVER_HOST,
         )
 
-        self.assertEqual(
-            config.port,
-            19015,
-        )
+        self.assertEqual(config.port, 19015)
 
         self.assertEqual(
             config.max_clients,
             DEFAULT_MAX_CLIENTS,
         )
 
-        self.assertIsNone(
-            config.udp_port
-        )
+        self.assertIsNone(config.udp_port)
 
-        self.assertFalse(
-            config.discovery_enabled
-        )
+        self.assertFalse(config.discovery_enabled)
 
         self.assertEqual(
             config.server_name,
             "VietType Race",
         )
 
-    # ==============================================
     # CFG02 - TCP and UDP configuration
-    # ==============================================
 
     def test_tcp_udp_configuration(self):
 
@@ -98,33 +85,20 @@ class TestServerConfig(unittest.TestCase):
             "127.0.0.1",
         )
 
-        self.assertEqual(
-            config.port,
-            19015,
-        )
+        self.assertEqual(config.port, 19015)
 
-        self.assertEqual(
-            config.udp_port,
-            18015,
-        )
+        self.assertEqual(config.udp_port, 18015)
 
-        self.assertEqual(
-            config.max_clients,
-            20,
-        )
+        self.assertEqual(config.max_clients, 20)
 
         self.assertEqual(
             config.server_name,
             "VietType Race LAN",
         )
 
-        self.assertTrue(
-            config.discovery_enabled
-        )
+        self.assertTrue(config.discovery_enabled)
 
-    # ==============================================
     # CFG03 - Existing constructor compatibility
-    # ==============================================
 
     def test_existing_constructor(self):
 
@@ -134,17 +108,11 @@ class TestServerConfig(unittest.TestCase):
             50,
         )
 
-        self.assertFalse(
-            config.discovery_enabled
-        )
+        self.assertFalse(config.discovery_enabled)
 
-        self.assertIsNone(
-            config.udp_port
-        )
+        self.assertIsNone(config.udp_port)
 
-    # ==============================================
-    # CFG04 - Same number for TCP and UDP
-    # ==============================================
+    # CFG04 - Same TCP and UDP port number
 
     def test_same_tcp_udp_port(self):
 
@@ -160,13 +128,9 @@ class TestServerConfig(unittest.TestCase):
             config.udp_port,
         )
 
-        self.assertTrue(
-            config.discovery_enabled
-        )
+        self.assertTrue(config.discovery_enabled)
 
-    # ==============================================
     # CFG05 - Invalid TCP port
-    # ==============================================
 
     def test_invalid_tcp_port(self):
 
@@ -183,9 +147,7 @@ class TestServerConfig(unittest.TestCase):
                     ["--port", value]
                 )
 
-    # ==============================================
     # CFG06 - Invalid UDP port
-    # ==============================================
 
     def test_invalid_udp_port(self):
 
@@ -205,9 +167,7 @@ class TestServerConfig(unittest.TestCase):
                     ]
                 )
 
-    # ==============================================
     # CFG07 - Invalid server name
-    # ==============================================
 
     def test_invalid_server_name(self):
 
@@ -228,14 +188,75 @@ class TestServerConfig(unittest.TestCase):
                     ]
                 )
 
-    # ==============================================
     # CFG08 - Missing required TCP port
-    # ==============================================
 
     def test_missing_tcp_port(self):
 
         self.assert_invalid_args(
             ["--udp-port", "18015"]
+        )
+
+    # CFG09 - Valid packet loss configuration
+
+    def test_valid_loss(self):
+
+        for value in (
+            "0",
+            "0.2",
+            "0.5",
+            "1",
+        ):
+
+            with self.subTest(value=value):
+
+                config = parse_server_args(
+                    [
+                        "--port", "19015",
+                        "--udp-port", "18015",
+                        "--loss", value,
+                    ]
+                )
+
+                self.assertEqual(
+                    config.loss,
+                    float(value),
+                )
+
+        config = parse_server_args(
+            ["--port", "19015"]
+        )
+
+        self.assertEqual(config.loss, 0.0)
+
+    # CFG10 - Invalid packet loss configuration
+
+    def test_invalid_loss(self):
+
+        for value in (
+            "-0.1",
+            "1.1",
+            "abc",
+            "nan",
+            "inf",
+        ):
+
+            with self.subTest(value=value):
+
+                self.assert_invalid_args(
+                    [
+                        "--port", "19015",
+                        "--udp-port", "18015",
+                        "--loss", value,
+                    ]
+                )
+
+        # Positive loss requires UDP discovery.
+
+        self.assert_invalid_args(
+            [
+                "--port", "19015",
+                "--loss", "0.5",
+            ]
         )
 
 

@@ -15,6 +15,7 @@ Responsibilities:
 import logging
 import socket
 import threading
+import random
 
 from ipaddress import IPv4Address
 from typing import Final
@@ -61,6 +62,7 @@ class UDPDiscoveryServer:
         udp_port: int,
         tcp_port: int,
         server_name: str = "VietType Race",
+        loss: float = 0.0,
     ) -> None:
 
         self.host = str(IPv4Address(host))
@@ -85,6 +87,15 @@ class UDPDiscoveryServer:
         self.tcp_port = tcp_port
         self.server_name = server_name
 
+        if (
+            type(loss) not in (int, float)
+            or not 0.0 <= loss <= 1.0
+        ):
+            raise ValueError(
+                "Loss must be between 0 and 1."
+            )
+        self.loss = float(loss)
+        
         # Validate the response configuration early.
         payload = self._create_here_payload(
             "validation"
@@ -294,6 +305,16 @@ class UDPDiscoveryServer:
                     )
 
                     if response is None:
+                        continue
+                    if (
+                        self.loss > 0.0
+                        and random.random() < self.loss
+                    ):
+
+                        LOGGER.debug(
+                            "Simulated HERE packet loss"
+                        )
+
                         continue
 
                     try:
