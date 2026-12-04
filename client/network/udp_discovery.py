@@ -18,6 +18,14 @@ import secrets
 import socket
 import time
 
+from common.constants import (
+    DISCOVERY_MAX_ATTEMPTS,
+    DISCOVERY_TIMEOUT_SECONDS,
+    MAX_UDP_DATAGRAM_BYTES,
+    PROTOCOL_NAME,
+    PROTOCOL_VERSION,
+)
+
 from dataclasses import dataclass
 from ipaddress import IPv4Address
 from typing import Final
@@ -360,3 +368,116 @@ class UDPDiscoveryClient:
         return tuple(
             discovered.values()
         )
+
+
+    # ==============================================
+    # 6. DISCOVERY WITH RETRY
+    # ==============================================
+
+    def discover(
+        self,
+    ) -> tuple[DiscoveredServer, ...]:
+        """
+        Discover servers with bounded retries.
+
+        Stop immediately after an attempt returns
+        at least one valid server.
+
+        Return an empty tuple after all attempts
+        fail to discover a server.
+
+        Socket errors are propagated to the caller.
+        """
+
+        for _ in range(DISCOVERY_MAX_ATTEMPTS):
+
+            servers = self.discover_once()
+
+            if servers:
+
+                return servers
+
+        return ()
+
+
+# ==================================================
+# 7. MANUAL CONNECTION FALLBACK
+# ==================================================
+
+def parse_manual_endpoint(
+    host: str,
+    port: str,
+) -> tuple[str, int]:
+    """
+    Validate an IPv4 address and TCP port.
+
+    Supports:
+    - Localhost.
+    - LAN IPv4 addresses.
+    - Tailscale IPv4 addresses.
+
+    Does not establish a TCP connection.
+    """
+
+    if not isinstance(host, str):
+
+        raise ValueError(
+            "IP address must be a string."
+        )
+
+    try:
+
+        address = IPv4Address(
+            host.strip()
+        )
+
+    except ValueError:
+
+        raise ValueError(
+            "Invalid IPv4 address."
+        ) from None
+
+    if (
+        address.is_unspecified
+        or address.is_multicast
+        or address == IPv4Address(
+            "255.255.255.255"
+        )
+    ):
+
+        raise ValueError(
+            "Invalid destination address."
+        )
+
+    if not isinstance(port, str):
+
+        raise ValueError(
+            "TCP port must be a string."
+        )
+
+    port_text = port.strip()
+
+    if (
+        not port_text
+        or len(port_text) > 5
+        or not port_text.isascii()
+        or not port_text.isdecimal()
+    ):
+
+        raise ValueError(
+            "TCP port must contain decimal digits."
+        )
+
+    tcp_port = int(port_text)
+
+    if not 1 <= tcp_port <= 65535:
+
+        raise ValueError(
+            "TCP port must be between "
+            "1 and 65535."
+        )
+
+    return (
+        str(address),
+        tcp_port,
+    )
