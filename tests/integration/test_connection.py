@@ -5,26 +5,25 @@ LTM15 - VietType Race.
 TCP process-level integration tests.
 Author: Nguyen
 
-These tests exercise the actual server entry point
-in NETWORK_SMOKE_TEST mode.
+Windows-compatible process and log management.
 """
 
+import os
 import socket
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 import unittest
 
+from collections import deque
 from pathlib import Path
 
 from common.commands import ClientCommand, ServerMessage
-
 from common.constants import (
     MAX_TCP_FRAME_BYTES,
     PROTOCOL_VERSION,
 )
-
 from common.protocol import (
     decode_message,
     encode_message,
@@ -32,6 +31,12 @@ from common.protocol import (
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+CONNECTION_ERRORS = (
+    ConnectionResetError,
+    ConnectionAbortedError,
+    BrokenPipeError,
+)
 
 
 class TestConnectionIntegration(unittest.TestCase):
@@ -41,19 +46,16 @@ class TestConnectionIntegration(unittest.TestCase):
     # ==============================================
 
     def setUp(self):
-
         self.host = "127.0.0.1"
         self.port = self.find_available_port()
 
-        self.temp_dir = tempfile.TemporaryDirectory()
+        self.logs = deque(maxlen=500)
+        self.log_lock = threading.Lock()
+        self.ready = threading.Event()
+        self.log_reader = None
+        self.log_reader_error = None
 
-        self.addCleanup(
-            self.temp_dir.cleanup
-        )
-
-        self.log_path = (
-            Path(self.temp_dir.name) / "server.log"
-        )
+        self.process = None
 
         self.start_server()
 
@@ -72,6 +74,7 @@ class TestConnectionIntegration(unittest.TestCase):
 
         command = [
             sys.executable,
+            "-u",
             "-m",
             "server",
             "--host",
@@ -82,22 +85,31 @@ class TestConnectionIntegration(unittest.TestCase):
             "3",
         ]
 
-        with self.log_path.open("wb") as log_file:
+        environment = os.environ.copy()
+        environment["PYTHONIOENCODING"] = "utf-8"
 
-            self.process = subprocess.Popen(
-                command,
-                cwd=PROJECT_ROOT,
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-            )
+        self.process = subprocess.Popen(
+            command,
+            cwd=PROJECT_ROOT,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            env=environment,
+        )
 
         self.addCleanup(self.stop_server)
 
-        expected = (
-            f"TCP server listening on "
-            f"{self.host}:{self.port}"
+        self.log_reader = threading.Thread(
+            target=self.collect_server_logs,
+            name="integration-log-reader",
+            daemon=True,
         )
+
+        self.log_reader.start()
 
         deadline = time.monotonic() + 5
 
@@ -110,56 +122,123 @@ class TestConnectionIntegration(unittest.TestCase):
                     + self.read_server_log()
                 )
 
-            if expected in self.read_server_log():
+            if self.ready.wait(timeout=0.05):
 
+                self.assert_server_alive()
                 return
-
-            time.sleep(0.05)
 
         self.fail(
             "Server startup timed out:\n"
             + self.read_server_log()
         )
 
-    def read_server_log(self):
+    # ==============================================
+    # 2. IN-MEMORY LOG MANAGEMENT
+    # ==============================================
 
-        return self.log_path.read_text(
-            encoding="utf-8",
-            errors="replace",
+    def collect_server_logs(self):
+        """Read server output continuously into RAM."""
+
+        expected = (
+            f"TCP server listening on "
+            f"{self.host}:{self.port}"
         )
 
-    def stop_server(self):
+        stream = self.process.stdout
 
-        if self.process.poll() is not None:
-
+        if stream is None:
             return
-
-        self.process.terminate()
 
         try:
 
-            self.process.wait(timeout=5)
+            for line in stream:
 
-        except subprocess.TimeoutExpired:
+                with self.log_lock:
+                    self.logs.append(line.rstrip())
 
-            self.process.kill()
+                if expected in line:
+                    self.ready.set()
 
-            self.process.wait(timeout=5)
+        except Exception as error:
+            self.log_reader_error = error
+
+    def read_server_log(self):
+
+        with self.log_lock:
+            return "\n".join(self.logs)
 
     # ==============================================
-    # 2. CLIENT HELPERS
+    # 3. PROCESS CLEANUP
     # ==============================================
 
-    def connect_client(self):
+    def stop_server(self):
+        """Stop only the subprocess created by this test."""
+
+        process = self.process
+
+        if process is None:
+            return
+
+        if process.poll() is None:
+
+            process.terminate()
+
+            try:
+                process.wait(timeout=5)
+
+            except subprocess.TimeoutExpired:
+
+                process.kill()
+                process.wait(timeout=5)
+
+        else:
+
+            process.wait(timeout=5)
+
+        # The child has stopped.
+        # The log reader should now receive EOF.
+
+        if (
+            self.log_reader is not None
+            and self.log_reader.ident is not None
+        ):
+
+            self.log_reader.join(timeout=3)
+
+            self.assertFalse(
+                self.log_reader.is_alive(),
+                "Log reader did not terminate.",
+            )
+
+        # Close the pipe only after the reader exits.
+
+        if process.stdout is not None:
+            process.stdout.close()
+
+        self.assertIsNone(
+            self.log_reader_error,
+            "Server log reader failed.",
+        )
+
+        self.assertIsNotNone(
+            process.poll(),
+            "Server process is still running.",
+        )
+
+    # ==============================================
+    # 4. CLIENT HELPERS
+    # ==============================================
+
+    def connect_client(self, timeout=3):
 
         client = socket.create_connection(
             (self.host, self.port),
-            timeout=3,
+            timeout=timeout,
         )
 
-        client.settimeout(3)
-
         self.addCleanup(client.close)
+
+        client.settimeout(timeout)
 
         return client
 
@@ -183,7 +262,18 @@ class TestConnectionIntegration(unittest.TestCase):
 
         while True:
 
-            chunk = client.recv(1)
+            try:
+                chunk = client.recv(1)
+
+            except CONNECTION_ERRORS:
+
+                if body:
+
+                    self.fail(
+                        "Connection lost during response."
+                    )
+
+                raise
 
             if not chunk:
 
@@ -216,7 +306,10 @@ class TestConnectionIntegration(unittest.TestCase):
         request_id,
     ):
 
-        self.assertIsNotNone(response)
+        self.assertIsNotNone(
+            response,
+            self.read_server_log(),
+        )
 
         self.assertEqual(
             response.command,
@@ -261,12 +354,6 @@ class TestConnectionIntegration(unittest.TestCase):
         )
 
     def assert_peer_closed(self, client):
-        """
-        Accept EOF or connection termination errors.
-
-        Windows may report ConnectionAbortedError
-        (WinError 10053) instead of ConnectionResetError.
-        """
 
         try:
 
@@ -290,6 +377,8 @@ class TestConnectionIntegration(unittest.TestCase):
         )
 
     def assert_healthy_connection(self):
+
+        self.assert_server_alive()
 
         with self.connect_client() as client:
 
@@ -338,33 +427,25 @@ class TestConnectionIntegration(unittest.TestCase):
             )
 
     # ==============================================
-    # IT03 - COALESCED MESSAGES
+    # IT03 - MULTIPLE MESSAGES
     # ==============================================
 
     def test_multiple_messages(self):
 
         with self.connect_client() as client:
 
+            request_ids = ("r1", "r2", "r3")
+
             frames = b"".join(
                 self.hello_frame(request_id)
-                for request_id in (
-                    "r1",
-                    "r2",
-                    "r3",
-                )
+                for request_id in request_ids
             )
 
             client.sendall(frames)
 
-            for request_id in (
-                "r1",
-                "r2",
-                "r3",
-            ):
+            for request_id in request_ids:
 
-                response = self.read_response(
-                    client
-                )
+                response = self.read_response(client)
 
                 self.assert_hello_response(
                     response,
@@ -392,9 +473,7 @@ class TestConnectionIntegration(unittest.TestCase):
 
         for index, client in enumerate(clients):
 
-            response = self.read_response(
-                client
-            )
+            response = self.read_response(client)
 
             self.assert_hello_response(
                 response,
@@ -414,7 +493,7 @@ class TestConnectionIntegration(unittest.TestCase):
             for _ in range(3)
         ]
 
-        # Verify all admitted clients.
+        # Verify three admitted clients.
 
         for index, client in enumerate(clients):
 
@@ -423,7 +502,7 @@ class TestConnectionIntegration(unittest.TestCase):
                 f"active-{index}",
             )
 
-        # The fourth client must be rejected.
+        # Reject the fourth client.
 
         with self.connect_client() as rejected:
 
@@ -431,7 +510,7 @@ class TestConnectionIntegration(unittest.TestCase):
 
         self.assert_server_alive()
 
-        # Release one admitted connection.
+        # Release one connection slot.
 
         clients[0].shutdown(
             socket.SHUT_RDWR
@@ -439,39 +518,34 @@ class TestConnectionIntegration(unittest.TestCase):
 
         clients[0].close()
 
-        # Connection cleanup is asynchronous.
-        # Retry until the server releases the slot.
-
         deadline = time.monotonic() + 5
 
         while time.monotonic() < deadline:
 
             self.assert_server_alive()
 
-            with self.connect_client() as replacement:
+            remaining = (
+                deadline - time.monotonic()
+            )
+
+            if remaining <= 0:
+                break
+
+            with self.connect_client(
+                timeout=min(3.0, remaining)
+            ) as replacement:
 
                 try:
 
                     replacement.sendall(
-                        self.hello_frame(
-                            "replacement"
-                        )
+                        self.hello_frame("replacement")
                     )
 
                     response = self.read_response(
                         replacement
                     )
 
-                except (
-                    ConnectionResetError,
-                    ConnectionAbortedError,
-                    BrokenPipeError,
-                ):
-
-                    # A connection may be rejected
-                    # before the old slot is released.
-                    #
-                    # Windows can report WinError 10053.
+                except CONNECTION_ERRORS:
 
                     response = None
 
@@ -482,30 +556,26 @@ class TestConnectionIntegration(unittest.TestCase):
                         "replacement",
                     )
 
-                    break
+                    self.exchange_hello(
+                        clients[1],
+                        "still-active-1",
+                    )
+
+                    self.exchange_hello(
+                        clients[2],
+                        "still-active-2",
+                    )
+
+                    self.assert_server_alive()
+
+                    return
 
             time.sleep(0.1)
 
-        else:
-
-            self.fail(
-                "Connection slot was not released.\n"
-                + self.read_server_log()
-            )
-
-        # Other clients must remain connected.
-
-        self.exchange_hello(
-            clients[1],
-            "still-active-1",
+        self.fail(
+            "Connection slot was not released.\n"
+            + self.read_server_log()
         )
-
-        self.exchange_hello(
-            clients[2],
-            "still-active-2",
-        )
-
-        self.assert_server_alive()
 
     # ==============================================
     # IT06 - INVALID JSON
@@ -575,7 +645,7 @@ class TestConnectionIntegration(unittest.TestCase):
         self.assert_healthy_connection()
 
     # ==============================================
-    # IT10 - BUSINESS SERVICES NOT AVAILABLE
+    # IT10 - BUSINESS COMMAND NOT AVAILABLE
     # ==============================================
 
     def test_business_command_not_available(self):
