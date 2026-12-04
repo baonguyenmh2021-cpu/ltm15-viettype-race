@@ -2,7 +2,7 @@
 """
 LTM15 - VietType Race.
 
-TCP server entry point.
+TCP and UDP server entry point.
 Author: Nguyen
 
 Temporary network diagnostic mode.
@@ -10,8 +10,12 @@ Business services will be integrated in N05 and N06.
 """
 
 import logging
+import threading
+import time
 
 from collections.abc import Sequence
+from queue import Queue
+from typing import Final
 
 from common.commands import (
     ClientCommand,
@@ -19,6 +23,7 @@ from common.commands import (
 )
 
 from common.constants import (
+    DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
     PROTOCOL_VERSION,
 )
 
@@ -39,7 +44,21 @@ from server.network.connection import (
 
 from server.network.tcp_server import TCPServer
 
+from server.network.udp_discovery import (
+    UDPDiscoveryServer,
+)
+
+
 LOGGER = logging.getLogger(__name__)
+
+STARTUP_TIMEOUT_SECONDS: Final[float] = 5.0
+
+SUPERVISOR_POLL_SECONDS: Final[float] = 0.1
+
+SERVICE_JOIN_TIMEOUT_SECONDS: Final[float] = (
+    DEFAULT_SHUTDOWN_TIMEOUT_SECONDS + 2.0
+)
+
 
 # ==================================================
 # 1. LOGGING
@@ -59,6 +78,7 @@ def configure_logging() -> None:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
+
 # ==================================================
 # 2. TEMPORARY MESSAGE HANDLER
 # ==================================================
@@ -75,7 +95,8 @@ def handle_message(
         message.command.value,
     )
 
-    # Do not simulate successful business operations.
+    # Business operations are not available yet.
+
     if message.command != ClientCommand.HELLO:
 
         connection.close(
@@ -112,6 +133,7 @@ def handle_message(
             "Send queue full"
         )
 
+
 # ==================================================
 # 3. TEMPORARY ERROR HANDLER
 # ==================================================
@@ -130,18 +152,227 @@ def handle_error(
 
     # Diagnostic policy only.
     # Final ERR mapping will be integrated later.
+
     connection.close(
         "Invalid protocol message"
     )
 
+
 # ==================================================
-# 4. APPLICATION ENTRY POINT
+# 4. NETWORK SERVICE SUPERVISOR
+# ==================================================
+
+def run_with_discovery(
+    tcp_server: TCPServer,
+    udp_server: UDPDiscoveryServer,
+) -> None:
+    """
+    Run TCP and UDP services in one process.
+
+    Start TCP first, then UDP discovery.
+    Stop both services when either service fails
+    or the user interrupts the main thread.
+    """
+
+    failures: Queue[
+        tuple[str, Exception]
+    ] = Queue()
+
+    def run_service(
+        name: str,
+        service: TCPServer | UDPDiscoveryServer,
+    ) -> None:
+
+        try:
+
+            service.serve_forever()
+
+        except Exception as error:
+
+            failures.put(
+                (name, error)
+            )
+
+            LOGGER.exception(
+                "%s service failed",
+                name,
+            )
+
+    def wait_until_ready(
+        service: TCPServer | UDPDiscoveryServer,
+        thread: threading.Thread,
+    ) -> None:
+
+        deadline = (
+            time.monotonic()
+            + STARTUP_TIMEOUT_SECONDS
+        )
+
+        while time.monotonic() < deadline:
+
+            if not thread.is_alive():
+
+                raise RuntimeError(
+                    f"{thread.name} stopped "
+                    "during startup."
+                )
+
+            if service.ready.wait(
+                timeout=SUPERVISOR_POLL_SECONDS
+            ):
+
+                if not thread.is_alive():
+
+                    raise RuntimeError(
+                        f"{thread.name} stopped "
+                        "during startup."
+                    )
+
+                return
+
+        raise RuntimeError(
+            f"{thread.name} startup timed out."
+        )
+
+    tcp_thread = threading.Thread(
+        target=run_service,
+        args=("TCP", tcp_server),
+        name="tcp-listener",
+        daemon=False,
+    )
+
+    udp_thread = threading.Thread(
+        target=run_service,
+        args=("UDP", udp_server),
+        name="udp-discovery",
+        daemon=False,
+    )
+
+    threads = (
+        tcp_thread,
+        udp_thread,
+    )
+
+    try:
+
+        # ------------------------------------------
+        # Step 1: Start TCP service.
+        # ------------------------------------------
+
+        tcp_thread.start()
+
+        wait_until_ready(
+            tcp_server,
+            tcp_thread,
+        )
+
+        # ------------------------------------------
+        # Step 2: Start UDP discovery.
+        # ------------------------------------------
+
+        udp_thread.start()
+
+        wait_until_ready(
+            udp_server,
+            udp_thread,
+        )
+
+        LOGGER.info(
+            "NETWORK SERVICES READY"
+        )
+
+        # ------------------------------------------
+        # Step 3: Monitor both services.
+        # ------------------------------------------
+
+        while True:
+
+            for thread in threads:
+
+                if not thread.is_alive():
+
+                    raise RuntimeError(
+                        f"{thread.name} "
+                        "stopped unexpectedly."
+                    )
+
+            time.sleep(
+                SUPERVISOR_POLL_SECONDS
+            )
+
+    finally:
+
+        # ------------------------------------------
+        # Step 4: Request service shutdown.
+        # ------------------------------------------
+
+        LOGGER.info(
+            "Stopping network services..."
+        )
+
+        udp_server.stop()
+        tcp_server.stop()
+
+        # ------------------------------------------
+        # Step 5: Wait for service termination.
+        # ------------------------------------------
+
+        deadline = (
+            time.monotonic()
+            + SERVICE_JOIN_TIMEOUT_SECONDS
+        )
+
+        for thread in threads:
+
+            if thread.ident is None:
+                continue
+
+            remaining = max(
+                0.0,
+                deadline - time.monotonic(),
+            )
+
+            thread.join(
+                timeout=remaining
+            )
+
+        active_threads = [
+            thread.name
+            for thread in threads
+            if thread.is_alive()
+        ]
+
+        if active_threads:
+
+            raise RuntimeError(
+                "Network shutdown timed out: "
+                + ", ".join(active_threads)
+            )
+
+        # Both service threads have stopped,
+        # so no additional failures can be queued.
+
+        if not failures.empty():
+
+            name, error = failures.get_nowait()
+
+            raise RuntimeError(
+                f"{name} service failed."
+            ) from error
+
+        LOGGER.info(
+            "NETWORK SERVICES STOPPED"
+        )
+
+
+# ==================================================
+# 5. APPLICATION ENTRY POINT
 # ==================================================
 
 def main(
     argv: Sequence[str] | None = None,
 ) -> int:
-    """Start the TCP server."""
+    """Start the configured network services."""
 
     config = parse_server_args(argv)
 
@@ -167,15 +398,53 @@ def main(
         config.max_clients,
     )
 
-    server = TCPServer(
-        config=config,
-        on_message=handle_message,
-        on_error=handle_error,
-    )
-
     try:
 
-        server.serve_forever()
+        tcp_server = TCPServer(
+            config=config,
+            on_message=handle_message,
+            on_error=handle_error,
+        )
+
+        # ------------------------------------------
+        # TCP-only mode.
+        # ------------------------------------------
+
+        if config.udp_port is None:
+
+            LOGGER.info(
+                "UDP discovery: DISABLED"
+            )
+
+            tcp_server.serve_forever()
+
+        # ------------------------------------------
+        # TCP + UDP mode.
+        # ------------------------------------------
+
+        else:
+
+            LOGGER.info(
+                "UDP discovery: ENABLED"
+            )
+
+            LOGGER.info(
+                "UDP port=%d, Server name=%s",
+                config.udp_port,
+                config.server_name,
+            )
+
+            udp_server = UDPDiscoveryServer(
+                host=config.host,
+                udp_port=config.udp_port,
+                tcp_port=config.port,
+                server_name=config.server_name,
+            )
+
+            run_with_discovery(
+                tcp_server,
+                udp_server,
+            )
 
     except KeyboardInterrupt:
 
@@ -188,7 +457,7 @@ def main(
     except OSError:
 
         LOGGER.exception(
-            "TCP server socket error"
+            "Network server socket error"
         )
 
         return 1
@@ -203,5 +472,7 @@ def main(
 
     return 0
 
+
 if __name__ == "__main__":
+
     raise SystemExit(main())
