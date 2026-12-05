@@ -167,6 +167,35 @@ class TestServerRuntime(unittest.TestCase):
                 )
                 self.assertIs(hello.command, ServerMessage.OK)
 
+    def test_guest_logout_requires_session_and_allows_reusing_tcp(self):
+        runtime, _ = self.start_runtime(enable_guest=True)
+        with (
+            socket.create_connection(runtime.network.server.bound_address, timeout=5) as peer,
+            peer.makefile("rb") as reader,
+        ):
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.LOGOUT, "before-hello",
+            ), ErrorCode.INVALID_STATE)
+            self.negotiate(peer, reader)
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.LOGOUT, "before-guest",
+            ), ErrorCode.UNAUTHENTICATED)
+            guest = self.exchange(peer, reader, ClientCommand.GUEST, "guest", nickname="Ánh")
+            self.assertIs(guest.command, ServerMessage.OK)
+
+            logout = self.exchange(peer, reader, ClientCommand.LOGOUT, "logout")
+            self.assertIs(logout.command, ServerMessage.OK)
+            self.assertEqual(logout.payload["data"], {})
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.LOGOUT, "repeated-logout",
+            ), ErrorCode.UNAUTHENTICATED)
+            another = self.exchange(
+                peer, reader, ClientCommand.GUEST, "new-guest", nickname="Ánh",
+            )
+            self.assertIs(another.command, ServerMessage.OK)
+            self.assertNotEqual(guest.payload["data"]["session_id"],
+                                another.payload["data"]["session_id"])
+
     def test_guest_nickname_is_unique_until_disconnect(self):
         runtime, _ = self.start_runtime(enable_guest=True)
         address = runtime.network.server.bound_address
@@ -512,6 +541,42 @@ class TestServerRuntime(unittest.TestCase):
                     return
                 self.assert_error(reply, ErrorCode.ALREADY_LOGGED_IN)
             self.fail("The disconnected account session was not released.")
+
+    def test_account_logout_releases_session_and_allows_login_on_existing_tcp(self):
+        runtime, _ = self.start_runtime(account_db=self.account_db())
+        address = runtime.network.server.bound_address
+        fields = {"username": "Ánh", "password": " Demo login 15! "}
+        with (
+            socket.create_connection(address, timeout=5) as first,
+            first.makefile("rb") as first_reader,
+            socket.create_connection(address, timeout=5) as second,
+            second.makefile("rb") as second_reader,
+        ):
+            self.negotiate(first, first_reader)
+            self.negotiate(second, second_reader)
+            player_id = self.register_login_account(first, first_reader, **fields)
+            active = self.exchange(first, first_reader, ClientCommand.LOGIN, "login", **fields)
+            self.assertIs(active.command, ServerMessage.OK)
+            self.assert_error(self.exchange(
+                second, second_reader, ClientCommand.LOGIN, "occupied", **fields,
+            ), ErrorCode.ALREADY_LOGGED_IN)
+
+            logout = self.exchange(first, first_reader, ClientCommand.LOGOUT, "logout")
+            self.assertIs(logout.command, ServerMessage.OK)
+            self.assertEqual(logout.payload["data"], {})
+            reused = self.exchange(first, first_reader, ClientCommand.LOGIN, "relogin", **fields)
+            self.assertIs(reused.command, ServerMessage.OK)
+            self.assertEqual(reused.payload["data"]["player_id"], player_id)
+            self.assertNotEqual(reused.payload["data"]["session_id"],
+                                active.payload["data"]["session_id"])
+
+            logout = self.exchange(first, first_reader, ClientCommand.LOGOUT, "logout-again")
+            self.assertIs(logout.command, ServerMessage.OK)
+            moved = self.exchange(second, second_reader, ClientCommand.LOGIN, "released", **fields)
+            self.assertIs(moved.command, ServerMessage.OK)
+            self.assertEqual(moved.payload["data"]["player_id"], player_id)
+            self.assertNotEqual(moved.payload["data"]["session_id"],
+                                reused.payload["data"]["session_id"])
 
     def test_login_worker_keeps_tcp_responsive_and_ignores_completion_after_disconnect(self):
         database = self.account_db()

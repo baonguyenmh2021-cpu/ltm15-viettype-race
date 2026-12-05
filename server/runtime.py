@@ -117,7 +117,11 @@ class ServerRuntime:
                 lookup_session=self._sessions.lookup_session,
                 assert_owner=self._coordinator.assert_owner_thread,
             )
-            routes = {ClientCommand.HELLO: self._hello, ClientCommand.GUEST: self._guest}
+            routes = {
+                ClientCommand.HELLO: self._hello,
+                ClientCommand.GUEST: self._guest,
+                ClientCommand.LOGOUT: self._logout,
+            }
             if self._account_worker is not None:
                 routes[ClientCommand.REGISTER] = self._register
                 routes[ClientCommand.LOGIN] = self._login
@@ -173,6 +177,10 @@ class ServerRuntime:
         if not USERNAME.check(username):
             raise CommandRejected(ErrorCode.INVALID_ARGUMENT)
         return self._submit_account_job(context, username)
+
+    def _logout(self, context: CommandContext) -> CommandOutcome:
+        self._sessions.logout(context.connection_id)
+        return CommandOutcome.ok({})
 
     def _submit_account_job(
         self, context: CommandContext, name: str, *, reserve_error: ErrorCode | None = None,
