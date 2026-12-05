@@ -196,6 +196,38 @@ class TestServerRuntime(unittest.TestCase):
                 )
                 self.assertIs(hello.command, ServerMessage.OK)
 
+    def test_list_rooms_requires_session_and_returns_empty_page_for_guest(self):
+        runtime, _ = self.start_runtime(enable_guest=True)
+        with (
+            socket.create_connection(runtime.network.server.bound_address, timeout=5) as peer,
+            peer.makefile("rb") as reader,
+        ):
+            self.negotiate(peer, reader)
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.LIST_ROOMS, "before-guest", page=1,
+            ), ErrorCode.UNAUTHENTICATED)
+            guest = self.exchange(peer, reader, ClientCommand.GUEST, "guest", nickname="Hằng")
+            self.assertIs(guest.command, ServerMessage.OK)
+
+            rooms = self.exchange(peer, reader, ClientCommand.LIST_ROOMS, "rooms", page=1)
+            self.assertIs(rooms.command, ServerMessage.OK)
+            self.assertEqual(rooms.payload["data"], {
+                "page": 1, "page_size": 20, "total": 0, "rooms": [],
+            })
+            filtered = self.exchange(
+                peer, reader, ClientCommand.LIST_ROOMS, "filtered",
+                page=2, page_size=5, search="Đua", difficulty="EASY",
+            )
+            self.assertIs(filtered.command, ServerMessage.OK)
+            self.assertEqual(filtered.payload["data"], {
+                "page": 2, "page_size": 5, "total": 0, "rooms": [],
+            })
+            logout = self.exchange(peer, reader, ClientCommand.LOGOUT, "logout")
+            self.assertIs(logout.command, ServerMessage.OK)
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.LIST_ROOMS, "after-logout", page=1,
+            ), ErrorCode.UNAUTHENTICATED)
+
     def test_guest_logout_requires_session_and_allows_reusing_tcp(self):
         runtime, _ = self.start_runtime(enable_guest=True)
         with (
@@ -662,6 +694,11 @@ class TestServerRuntime(unittest.TestCase):
                 "player_id": player_id, "session_id": data["session_id"],
                 "display_name": "Nguyễn Ánh", "role": "PLAYER",
             })
+            rooms = self.exchange(peer, reader, ClientCommand.LIST_ROOMS, "rooms", page=1)
+            self.assertIs(rooms.command, ServerMessage.OK)
+            self.assertEqual(rooms.payload["data"], {
+                "page": 1, "page_size": 20, "total": 0, "rooms": [],
+            })
             self.assert_error(self.exchange(
                 peer, reader, ClientCommand.LOGIN, "again", **fields,
             ), ErrorCode.INVALID_STATE)
@@ -711,6 +748,9 @@ class TestServerRuntime(unittest.TestCase):
             self.assertIs(reply.command, ServerMessage.OK)
             self.assertEqual(reply.payload["data"]["player_id"], player_id)
             self.assertEqual(reply.payload["data"]["role"], "ADMIN")
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.LIST_ROOMS, "rooms", page=1,
+            ), ErrorCode.FORBIDDEN)
 
     def test_competing_logins_open_one_session_and_disconnect_releases_it(self):
         runtime, _ = self.start_runtime(account_db=self.account_db())

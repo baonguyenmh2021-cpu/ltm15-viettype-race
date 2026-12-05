@@ -9,9 +9,9 @@ from uuid import uuid4
 
 from common.commands import ClientCommand, ServerMessage
 from common.constants import HEARTBEAT_INTERVAL_SECONDS, HEARTBEAT_TIMEOUT_SECONDS, PROTOCOL_VERSION
-from common.enums import ConnectionState, Role
+from common.enums import ConnectionState, Difficulty, Role
 from common.error_codes import ErrorCode
-from common.validators import USERNAME, canonical_name
+from common.validators import DEFAULT_PAGE_SIZE, USERNAME, canonical_name
 from server.application.authorization import AuthorizationService
 from server.application.command_dispatcher import (
     CommandContext, CommandDispatcher, CommandOutcome, CommandRejected, DispatchContractError,
@@ -27,6 +27,8 @@ from server.application.worker_pool import (
     BackgroundWorkerPool, JobDraft, JobSubmitStatus, WorkerJob, WorkerJobRejected,
 )
 from server.business.auth.passwords import PASSWORD_ITERATIONS, derive_password, verify_password
+from server.business.lobby.lobby_service import LobbyService
+from server.business.room.room_registry import RoomRegistry
 from server.config import ServerConfig
 from server.network.udp_discovery import UDPDiscoveryServer
 from server.repositories.account_repository import (
@@ -103,6 +105,8 @@ class ServerRuntime:
         }
         self._coordinator = ApplicationCoordinator(self._admission, handlers)
         self._sessions = SessionRegistry(assert_owner=self._coordinator.assert_owner_thread)
+        self._rooms = RoomRegistry(assert_owner=self._coordinator.assert_owner_thread)
+        self._lobby = LobbyService(self._rooms)
         self._account_worker = None
         if self._accounts is not None:
             self._account_worker = BackgroundWorkerPool(
@@ -141,6 +145,7 @@ class ServerRuntime:
                 ClientCommand.LOGOUT: self._logout,
                 ClientCommand.QUIT: self._quit,
                 ClientCommand.PONG: self._pong,
+                ClientCommand.LIST_ROOMS: self._list_rooms,
             }
             if self._account_worker is not None:
                 routes[ClientCommand.REGISTER] = self._register
@@ -191,6 +196,16 @@ class ServerRuntime:
             "display_name": nickname,
             "role": Role.GUEST.value,
         })
+
+    def _list_rooms(self, context: CommandContext) -> CommandOutcome:
+        body = context.payload.body
+        difficulty = body.get("difficulty")
+        return CommandOutcome.ok(self._lobby.list_rooms(
+            page=body["page"],
+            page_size=body.get("page_size", DEFAULT_PAGE_SIZE),
+            search=body.get("search", ""),
+            difficulty=Difficulty(difficulty) if difficulty is not None else None,
+        ))
 
     def _register(self, context: CommandContext) -> CommandOutcome:
         username = canonical_name(context.payload.body["username"])
