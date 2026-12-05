@@ -42,6 +42,7 @@ class ServerConfig:
     udp_port: int | None = None
     server_name: str = "VietType Race"
     loss: float = 0.0
+    enable_guest: bool = False
 
     @property
     def discovery_enabled(self) -> bool:
@@ -218,6 +219,12 @@ def parse_server_args(
         ),
     )
 
+    parser.add_argument(
+        "--enable-guest",
+        action="store_true",
+        help="Enable VTRP HELLO negotiation and Guest sessions.",
+    )
+
     args = parser.parse_args(argv)
 
     if args.loss > 0 and args.udp_port is None:
@@ -232,4 +239,5 @@ def parse_server_args(
         udp_port=args.udp_port,
         server_name=args.server_name,
         loss=args.loss,
+        enable_guest=args.enable_guest,
     )

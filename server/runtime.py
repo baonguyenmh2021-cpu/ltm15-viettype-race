@@ -7,13 +7,19 @@ from threading import Event, Thread
 
 from common.commands import ClientCommand
 from common.constants import PROTOCOL_VERSION
-from server.application.command_dispatcher import CommandDispatcher, CommandOutcome
+from common.enums import Role
+from common.error_codes import ErrorCode
+from server.application.authorization import AuthorizationService
+from server.application.command_dispatcher import (
+    CommandContext, CommandDispatcher, CommandOutcome, CommandRejected,
+)
 from server.application.coordinator import ApplicationCoordinator
 from server.application.event_admission import EventAdmission
 from server.application.event_publisher import EventPublisher
 from server.application.events import ApplicationEvent, EventType
 from server.application.lifecycle import ApplicationLifecycle, POLL_INTERVAL
 from server.application.network_adapter import NetworkAdapter
+from server.application.session_registry import SessionRegistry
 from server.config import ServerConfig
 from server.network.udp_discovery import UDPDiscoveryServer
 
@@ -35,7 +41,7 @@ def diagnostic_rejection(command: ClientCommand, version: object) -> str | None:
 
 
 class ServerRuntime:
-    """Run the diagnostic application on the normal coordinator path."""
+    """Run the VTRP diagnostic or Guest application on the coordinator."""
 
     def __init__(self, config: ServerConfig) -> None:
         self._config = config
@@ -47,9 +53,6 @@ class ServerRuntime:
         self._shutdown_requested = Event()
         self.ready = Event()
 
-        # Written only by the coordinator. Removing a connection here also
-        # suppresses already queued commands while its physical close is pending.
-        self._connected: set[str] = set()
         handlers = {
             EventType.CONNECTED: self._on_connected,
             EventType.DISCONNECT: self._on_disconnect,
@@ -61,6 +64,7 @@ class ServerRuntime:
             EventType.PERSISTENCE_COMPLETED: self._unexpected_event,
         }
         self._coordinator = ApplicationCoordinator(self._admission, handlers)
+        self._sessions = SessionRegistry(assert_owner=self._coordinator.assert_owner_thread)
         self.lifecycle = ApplicationLifecycle(
             self._admission, self._coordinator, None,
             start_producers=self._start_producers,
@@ -75,39 +79,76 @@ class ServerRuntime:
             request_disconnect=self.lifecycle.request_disconnect,
             assert_owner=self._coordinator.assert_owner_thread,
         )
+        if config.enable_guest:
+            authorization = AuthorizationService(
+                self._sessions.lookup_connection,
+                lookup_session=self._sessions.lookup_session,
+                assert_owner=self._coordinator.assert_owner_thread,
+            )
+            routes = {ClientCommand.HELLO: self._hello, ClientCommand.GUEST: self._guest}
+            authorize = authorization.authorize
+        else:
+            routes = {ClientCommand.HELLO: lambda _: CommandOutcome.ok(hello_data())}
+
+            def authorize(context: CommandContext) -> None:
+                # _on_command admits only the version-checked diagnostic HELLO.
+                if context.command is not ClientCommand.HELLO:
+                    raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+
         self._dispatcher = CommandDispatcher(
-            {ClientCommand.HELLO: lambda _: CommandOutcome.ok(hello_data())},
-            # _on_command admits only the public, version-checked HELLO route.
-            authorize=lambda _: None,
+            routes,
+            authorize=authorize,
             assert_owner=self._coordinator.assert_owner_thread,
             on_result=publisher.handle_result,
         )
 
+    def _hello(self, context: CommandContext) -> CommandOutcome:
+        if context.payload.body["version"] != PROTOCOL_VERSION:
+            raise CommandRejected(ErrorCode.VERSION_MISMATCH)
+        self._sessions.complete_hello(context.connection_id)
+        return CommandOutcome.ok({
+            "version": PROTOCOL_VERSION,
+            "server_name": self._config.server_name,
+        })
+
+    def _guest(self, context: CommandContext) -> CommandOutcome:
+        nickname = context.payload.body["nickname"]
+        session = self._sessions.open_session(
+            context.connection_id, role=Role.GUEST, nickname=nickname,
+        )
+        return CommandOutcome.ok({
+            "session_id": session.session_id,
+            "display_name": nickname,
+            "role": Role.GUEST.value,
+        })
+
     def _on_connected(self, event: ApplicationEvent) -> None:
-        self._connected.add(event.connection_id)
+        self._sessions.connected(event.connection_id)
 
     def _on_disconnect(self, event: ApplicationEvent) -> None:
-        self._connected.discard(event.connection_id)
+        self._sessions.disconnected(event.connection_id)
 
     def _close(self, connection_id: str, reason: str) -> None:
-        self._connected.discard(connection_id)
+        # Suppress queued commands while the supervisor closes the socket.
+        self._sessions.disconnected(connection_id)
         self.lifecycle.request_disconnect(connection_id, reason)
 
     def _on_command(self, event: ApplicationEvent) -> None:
         connection_id = event.connection_id
-        if connection_id not in self._connected:
+        if self._sessions.lookup_connection(connection_id) is None:
             return
         command = event.payload.command
         LOGGER.info("Received: id=%s, command=%s", connection_id, command.value)
-        reason = diagnostic_rejection(command, event.payload.body.get("version"))
-        if reason is not None:
-            self._close(connection_id, reason)
-            return
+        if not self._config.enable_guest:
+            reason = diagnostic_rejection(command, event.payload.body.get("version"))
+            if reason is not None:
+                self._close(connection_id, reason)
+                return
         self._dispatcher.handle_event(event)
 
     def _on_violation(self, event: ApplicationEvent) -> None:
         connection_id = event.connection_id
-        if connection_id in self._connected:
+        if self._sessions.lookup_connection(connection_id) is not None:
             LOGGER.warning("Protocol violation: id=%s, error=%s",
                            connection_id, event.payload.code.name)
             self._close(connection_id, "Invalid protocol message")

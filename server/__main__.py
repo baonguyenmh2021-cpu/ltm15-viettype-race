@@ -51,7 +51,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     configure_logging()
     LOGGER.info("LTM15 - VietType Race")
     LOGGER.info("Protocol version: %s", PROTOCOL_VERSION)
-    LOGGER.info("Mode: %s", DIAGNOSTIC_MODE)
+    LOGGER.info("Mode: %s", "Guest enabled" if config.enable_guest else DIAGNOSTIC_MODE)
     LOGGER.info("Host=%s, Port=%d, Max clients=%d",
                 config.host, config.port, config.max_clients)
     if config.udp_port is None:

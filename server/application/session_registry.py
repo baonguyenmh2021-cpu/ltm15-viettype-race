@@ -2,10 +2,12 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from unicodedata import normalize
 from uuid import uuid4
 
 from common.enums import ActivityState, ConnectionState, Role
 from common.error_codes import ErrorCode
+from common.validators import NICKNAME
 from server.application.authorization import AuthorizationSnapshot
 from server.application.command_dispatcher import CommandRejected, DispatchContractError
 
@@ -14,6 +16,7 @@ from server.application.command_dispatcher import CommandRejected, DispatchContr
 class _ConnectionEntry:
     authorization: AuthorizationSnapshot
     player_id: int | None = None
+    nickname_key: str | None = None
 
 
 class SessionRegistry:
@@ -31,6 +34,7 @@ class SessionRegistry:
         self._connections: dict[str, _ConnectionEntry] = {}
         self._by_session: dict[str, str] = {}
         self._active_players: set[int] = set()
+        self._active_nicknames: set[str] = set()
 
     def lookup_connection(self, connection_id: str) -> AuthorizationSnapshot | None:
         """Return the snapshot used to check command eligibility."""
@@ -71,6 +75,7 @@ class SessionRegistry:
 
     def open_session(
         self, connection_id: str, *, role: Role, player_id: int | None = None,
+        nickname: str | None = None,
     ) -> AuthorizationSnapshot:
         """Attach a Guest or verified account to a negotiated connection."""
         self._assert_owner()
@@ -82,6 +87,14 @@ class SessionRegistry:
                 raise ValueError("Guest sessions cannot carry a player ID.")
         elif type(player_id) is not int or player_id < 1:
             raise ValueError("Account sessions require a positive player ID.")
+
+        nickname_key = None
+        if nickname is not None:
+            if role is not Role.GUEST or not NICKNAME.check(nickname):
+                raise ValueError("Expected a valid Guest nickname.")
+            nickname_key = normalize("NFC", nickname.strip().casefold())
+            if nickname_key in self._active_nicknames:
+                raise CommandRejected(ErrorCode.NICKNAME_EXISTS)
 
         if player_id is not None and player_id in self._active_players:
             raise CommandRejected(ErrorCode.ALREADY_LOGGED_IN)
@@ -96,10 +109,12 @@ class SessionRegistry:
             role=role,
             activity=ActivityState.ADMIN_DASHBOARD if role is Role.ADMIN else ActivityState.LOBBY,
         )
-        self._connections[connection_id] = _ConnectionEntry(snapshot, player_id)
+        self._connections[connection_id] = _ConnectionEntry(snapshot, player_id, nickname_key)
         self._by_session[session_id] = connection_id
         if player_id is not None:
             self._active_players.add(player_id)
+        if nickname_key is not None:
+            self._active_nicknames.add(nickname_key)
         return snapshot
 
     def _release_session(self, entry: _ConnectionEntry) -> None:
@@ -108,6 +123,8 @@ class SessionRegistry:
             del self._by_session[session_id]
         if entry.player_id is not None:
             self._active_players.remove(entry.player_id)
+        if entry.nickname_key is not None:
+            self._active_nicknames.remove(entry.nickname_key)
 
     def logout(self, connection_id: str) -> AuthorizationSnapshot:
         """Release the active session and keep the negotiated connection."""
