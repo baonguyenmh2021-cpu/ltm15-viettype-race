@@ -1,0 +1,349 @@
+"""Tkinter implementation of UI-01, the server Connection screen."""
+
+import logging
+import tkinter as tk
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from tkinter import font, ttk
+
+from client.features.auth.controller import AuthController
+from client.features.auth.view import AuthView
+from client.features.connection.controller import ConnectionController, ConnectionInfo
+from client.network.client_session import HandshakeError
+from client.network.udp_discovery import DiscoveredServer
+from client.ui.theme import BACKGROUND, BLUE, BLUE_HOVER, BLUE_LIGHT, BORDER, ERROR, HERO, MUTED, SUCCESS, SURFACE, TEXT
+from common.constants import PROTOCOL_VERSION
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+class ConnectionView:
+    def __init__(self, root: tk.Tk, controller: ConnectionController, *, default_port: int) -> None:
+        self.root = root
+        self.controller = controller
+        self._result: ConnectionInfo | None = None
+        self._auth_view: AuthView | None = None
+        self._servers: dict[str, DiscoveredServer] = {}
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="connection-ui")
+        self._task: Future[object] | None = None
+        self._on_complete: Callable[[], None] | None = None
+        self._closing_task: Future[None] | None = None
+
+        root.title("VietType Race")
+        root.geometry("1280x800")
+        root.minsize(960, 640)
+        root.configure(bg=BACKGROUND)
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(1, weight=1)
+        available_fonts = font.families(root)
+        self._family = ("Segoe UI" if "Segoe UI" in available_fonts
+                        else font.nametofont("TkDefaultFont").actual("family"))
+        self._setup_styles()
+
+        self.host = tk.StringVar(root, value="127.0.0.1")
+        self.port = tk.StringVar(root, value=str(default_port))
+        self.discovery_status = tk.StringVar(root, value="Chưa tìm máy chủ.")
+        self.status = tk.StringVar(root, value="Chưa kết nối")
+        self._build_header()
+        self._build_content()
+        self._build_footer()
+        self._sync_controls()
+        self.host_entry.focus_set()
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.after(75, self._tick)
+
+    def _setup_styles(self) -> None:
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        style.configure("Connect.TButton", background=BLUE, foreground=SURFACE,
+                        font=(self._family, 11, "bold"), padding=(14, 8),
+                        bordercolor=BLUE, focuscolor=BLUE_LIGHT)
+        style.map("Connect.TButton", background=[("disabled", BORDER), ("active", BLUE_HOVER)],
+                  foreground=[("disabled", MUTED)])
+        style.configure("Secondary.TButton", background=SURFACE, foreground=TEXT,
+                        font=(self._family, 10, "bold"), padding=(10, 6),
+                        bordercolor=BORDER, focuscolor=BLUE_LIGHT)
+        style.map("Secondary.TButton", background=[("active", BLUE_LIGHT)],
+                  foreground=[("disabled", MUTED)])
+        style.configure("Endpoint.TEntry", fieldbackground=SURFACE, foreground=TEXT,
+                        bordercolor=BORDER, padding=7, insertcolor=TEXT, lightcolor=SURFACE,
+                        darkcolor=SURFACE)
+        style.map("Endpoint.TEntry", bordercolor=[("focus", BLUE)],
+                  fieldbackground=[("disabled", BACKGROUND)])
+        style.configure("Servers.Treeview", background=SURFACE, fieldbackground=SURFACE,
+                        foreground=TEXT, bordercolor=BORDER, rowheight=27,
+                        font=(self._family, 10))
+        style.configure("Servers.Treeview.Heading", background=BACKGROUND, foreground=MUTED,
+                        font=(self._family, 10, "bold"), padding=4, relief="flat",
+                        bordercolor=BORDER, darkcolor=BORDER, lightcolor=BACKGROUND)
+        style.map("Servers.Treeview", background=[("selected", BLUE_LIGHT)],
+                  foreground=[("selected", TEXT)])
+
+    def _label(self, parent, text="", *, size=11, color=TEXT, bg=SURFACE, bold=False, **options):
+        weight = "bold" if bold else "normal"
+        return tk.Label(parent, text=text, font=(self._family, size, weight), bg=bg,
+                        fg=color, anchor="w", justify="left", **options)
+
+    def _build_header(self) -> None:
+        header = tk.Frame(self.root, bg=SURFACE, height=64)
+        header.grid(row=0, column=0, sticky="ew")
+        header.grid_propagate(False)
+        badge = tk.Canvas(header, width=38, height=36, highlightthickness=0, bg=BLUE)
+        badge.pack(side="left", padx=(26, 12), pady=14)
+        badge.create_rectangle(8, 11, 30, 25, outline=SURFACE, width=2)
+        for y in (15, 19):
+            for x in (12, 17, 22, 27):
+                badge.create_line(x, y, x + 1, y, fill=SURFACE, width=2)
+        badge.create_line(14, 22, 24, 22, fill=SURFACE, width=2)
+        self._label(header, "VietType", size=16, bold=True).pack(side="left")
+        self._label(header, "Race", size=16, bold=True, color=BLUE).pack(side="left", padx=5)
+
+    def _build_content(self) -> None:
+        body = tk.Frame(self.root, bg=BACKGROUND)
+        body.grid(row=1, column=0, sticky="nsew", padx=44, pady=22)
+        body.columnconfigure(0, weight=4, uniform="card")
+        body.columnconfigure(1, weight=5, uniform="card")
+        body.rowconfigure(0, weight=1)
+        self._build_hero(body)
+        self._panel = tk.Frame(body, bg=SURFACE, highlightbackground=BORDER, highlightcolor=BORDER,
+                               highlightthickness=1)
+        self._panel.grid(row=0, column=1, sticky="nsew")
+        form = self._connection_form = tk.Frame(self._panel, bg=SURFACE)
+        form.pack(fill="both", expand=True, padx=24, pady=20)
+        self._label(form, "Kết nối máy chủ", size=22, bold=True).pack(fill="x")
+        self._label(form, "Tìm trong mạng LAN hoặc nhập địa chỉ trực tiếp.", color=MUTED).pack(
+            fill="x", pady=(4, 14),
+        )
+        self._build_discovery(form)
+        tk.Frame(form, bg=BORDER, height=1).pack(fill="x", pady=(12, 10))
+        self._build_address_form(form)
+
+    def _build_hero(self, parent: tk.Frame) -> None:
+        hero = tk.Frame(parent, bg=HERO, highlightbackground=BLUE_LIGHT, highlightthickness=1)
+        hero.grid(row=0, column=0, sticky="nsew", padx=(0, 18))
+        intro = tk.Frame(hero, bg=HERO)
+        intro.place(relx=0, rely=0.5, relwidth=1, anchor="w")
+        content = tk.Frame(intro, bg=HERO)
+        content.pack(fill="x", padx=24)
+        self._label(content, "Gõ tiếng Việt.", size=28, bg=HERO, bold=True).pack(fill="x")
+        self._label(content, "Đua tốc độ.", size=28, bg=HERO, color=BLUE, bold=True).pack(fill="x")
+        self._label(content, "Đua gõ phím cùng bạn bè qua mạng LAN.", size=10, bg=HERO,
+                    color=MUTED, wraplength=280).pack(fill="x", pady=(9, 22))
+        track = tk.Canvas(content, height=124, bg=HERO, highlightthickness=0)
+        track.pack(fill="x")
+        track.bind("<Configure>", lambda event: self._draw_track(track, event.width))
+
+    @staticmethod
+    def _draw_track(canvas: tk.Canvas, width: int) -> None:
+        canvas.delete("all")
+        finish = width - 14
+        for index, (progress, color) in enumerate(((0.35, BLUE), (0.63, "#C86A12"),
+                                                   (0.49, "#8052C0"))):
+            y = 22 + 40 * index
+            canvas.create_rectangle(0, y - 12, width, y + 12, fill="#D6E1F4", outline="")
+            canvas.create_line(0, y, finish, y, fill=SURFACE, dash=(6, 4), width=2)
+            for row in range(6):
+                for col in range(3):
+                    x = finish + col * 4
+                    top = y - 12 + row * 4
+                    fill = TEXT if (row + col) % 2 else SURFACE
+                    canvas.create_rectangle(x, top, x + 4, top + 4, fill=fill, outline="")
+            x = progress * (finish - 24)
+            canvas.create_rectangle(x, y - 9, x + 28, y + 9, fill=color, outline="")
+            canvas.create_rectangle(x + 10, y - 5, x + 20, y + 5, fill=SURFACE, outline="")
+
+    def _build_discovery(self, parent: tk.Frame) -> None:
+        toolbar = tk.Frame(parent, bg=SURFACE)
+        toolbar.pack(fill="x", pady=(0, 8))
+        self.search_button = ttk.Button(toolbar, text="Tìm máy chủ tự động",
+                                        style="Secondary.TButton", command=self._discover)
+        self.search_button.pack(side="left")
+        self._label(toolbar, f"UDP {self.controller.udp_port}", size=9, color=MUTED).pack(
+            side="left", padx=10,
+        )
+        results = tk.Frame(parent, bg=SURFACE)
+        results.pack(fill="x")
+        self.server_list = ttk.Treeview(results, columns=("name", "host", "port"), show="headings",
+                                        style="Servers.Treeview", height=3, selectmode="browse")
+        for name, label, width, stretch in (("name", "Máy chủ", 170, True),
+                                            ("host", "IPv4", 118, False),
+                                            ("port", "TCP", 58, False)):
+            self.server_list.heading(name, text=label, anchor="w")
+            self.server_list.column(name, width=width, minwidth=width, stretch=stretch)
+        scrollbar = ttk.Scrollbar(results, orient="vertical", command=self.server_list.yview)
+        self.server_list.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.server_list.pack(side="left", fill="x", expand=True)
+        self.server_list.bind("<<TreeviewSelect>>", lambda _: self._sync_controls())
+        self.server_list.bind("<Double-1>", lambda _: self._select_server())
+        actions = tk.Frame(parent, bg=SURFACE)
+        actions.pack(fill="x", pady=(7, 0))
+        self._label(actions, textvariable=self.discovery_status, size=9, color=MUTED).pack(side="left")
+        self.select_button = ttk.Button(actions, text="Chọn máy chủ", style="Secondary.TButton",
+                                         command=self._select_server)
+        self.select_button.pack(side="right")
+
+    def _build_address_form(self, parent: tk.Frame) -> None:
+        fields = tk.Frame(parent, bg=SURFACE)
+        fields.pack(fill="x")
+        fields.columnconfigure(0, weight=1)
+        self._label(fields, "Địa chỉ IPv4", size=10, bold=True).grid(row=0, column=0, sticky="w")
+        self._label(fields, "Cổng TCP", size=10, bold=True).grid(row=0, column=1, sticky="w", padx=(12, 0))
+        self.host_entry = ttk.Entry(fields, textvariable=self.host, style="Endpoint.TEntry",
+                                    font=(self._family, 11), width=14)
+        self.port_entry = ttk.Entry(fields, textvariable=self.port, style="Endpoint.TEntry",
+                                    font=(self._family, 11), width=8)
+        self.host_entry.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        self.port_entry.grid(row=1, column=1, sticky="ew", padx=(12, 0), pady=(4, 0))
+        for entry in (self.host_entry, self.port_entry):
+            entry.bind("<Return>", lambda _: self._toggle_connection())
+        self.connect_button = ttk.Button(parent, text="Kết nối", style="Connect.TButton",
+                                         command=self._toggle_connection)
+        self.connect_button.pack(anchor="w", pady=(12, 0))
+
+    def _build_footer(self) -> None:
+        footer = tk.Frame(self.root, bg=SURFACE, height=34)
+        footer.grid(row=2, column=0, sticky="ew")
+        footer.grid_propagate(False)
+        self._status_label = self._label(footer, textvariable=self.status, size=10, color=MUTED)
+        self._status_label.pack(side="left", padx=24, fill="y")
+        self._label(footer, f"VTRP {PROTOCOL_VERSION}", size=9, color=MUTED).pack(
+            side="right", padx=24, fill="y",
+        )
+
+    def _set_status(self, message: str, color: str = MUTED) -> None:
+        self.status.set(message)
+        self._status_label.configure(fg=color)
+
+    def _sync_controls(self) -> None:
+        busy = self._task is not None or self._closing_task is not None
+        can_edit = not busy and self._result is None
+        for control in (self.search_button, self.host_entry, self.port_entry):
+            control.configure(state="normal" if can_edit else "disabled")
+        selected = can_edit and bool(self.server_list.selection())
+        self.select_button.configure(state="normal" if selected else "disabled")
+        self.connect_button.configure(state="disabled" if busy else "normal",
+                                      text="Ngắt kết nối" if self._result else "Kết nối")
+        if self._auth_view is not None:
+            self._auth_view.set_busy(busy)
+
+    def _submit[T](self, action: Callable[[], T], on_success: Callable[[T], None], *,
+                   on_error: Callable[[Exception], None] | None = None) -> None:
+        future = self._executor.submit(action)
+
+        def complete() -> None:
+            try:
+                on_success(future.result())
+            except Exception as error:
+                (on_error or self._handle_error)(error)
+
+        self._task = future
+        self._on_complete = complete
+        self._sync_controls()
+
+    def _discover(self) -> None:
+        if self._task is not None or self._closing_task is not None or self._result is not None:
+            return
+        self.discovery_status.set("Đang tìm máy chủ…")
+        self._submit(self.controller.discover, self._show_servers, on_error=self._discovery_failed)
+
+    def _show_servers(self, servers: tuple[DiscoveredServer, ...]) -> None:
+        self.server_list.delete(*self.server_list.get_children())
+        self._servers.clear()
+        for server in servers:
+            item = self.server_list.insert("", "end", values=(server.server_name, server.host,
+                                                               server.tcp_port))
+            self._servers[item] = server
+        if servers:
+            self.discovery_status.set(f"Tìm thấy {len(servers)} máy chủ.")
+            self.server_list.selection_set(next(iter(self._servers)))
+        else:
+            self.discovery_status.set("Không tìm thấy. Hãy nhập IPv4.")
+
+    def _discovery_failed(self, error: Exception) -> None:
+        LOGGER.warning("UDP discovery failed: %s", type(error).__name__)
+        self.discovery_status.set("Tìm máy chủ thất bại. Hãy nhập IPv4.")
+
+    def _select_server(self) -> None:
+        if self._task is not None or self._closing_task is not None or self._result is not None:
+            return
+        selected = self.server_list.selection()
+        if selected:
+            server = self._servers[selected[0]]
+            self.host.set(server.host)
+            self.port.set(str(server.tcp_port))
+            self._set_status("Chưa kết nối")
+            self.connect_button.focus_set()
+
+    def _toggle_connection(self) -> None:
+        if self._task is not None or self._closing_task is not None:
+            return
+        if self._result is not None:
+            self._disconnect("Đã ngắt kết nối")
+            return
+        host, port = self.host.get(), self.port.get()
+        self._set_status(f"Đang kết nối đến {host.strip()}:{port.strip()}…")
+        self._submit(lambda: self.controller.connect(host, port), self._show_connected)
+
+    def _show_connected(self, info: ConnectionInfo) -> None:
+        session = self.controller.session
+        if session is None or not session.is_ready:
+            self._disconnect("Kết nối với máy chủ đã bị ngắt.", ERROR)
+            return
+        self._result = info
+        self._set_status(f"Đã kết nối  ·  {info.host}:{info.port}", SUCCESS)
+        self._auth_view = AuthView(
+            self._panel, AuthController(session), font_family=self._family, submit=self._submit,
+            on_leave=self._leave_auth,
+        )
+        self._connection_form.pack_forget()
+        self._auth_view.pack(fill="both", expand=True, padx=24, pady=20)
+
+    def _leave_auth(self, message: str, failure: bool) -> None:
+        self._disconnect(message, ERROR if failure else MUTED)
+
+    def _disconnect(self, message: str, color: str = MUTED) -> None:
+        self._result = None
+        if self._auth_view is not None:
+            self._auth_view.destroy()
+            self._auth_view = None
+            self._connection_form.pack(fill="both", expand=True, padx=24, pady=20)
+        self._set_status("Đang ngắt kết nối…" if color == MUTED else message, color)
+        self._submit(self.controller.disconnect, lambda _: self._set_status(message, color))
+
+    def _handle_error(self, error: Exception) -> None:
+        if isinstance(error, HandshakeError):
+            message = "Máy chủ từ chối HELLO hoặc dùng phiên bản VTRP khác."
+        elif isinstance(error, ValueError):
+            message = "Nhập IPv4 hợp lệ và cổng TCP từ 1 đến 65535."
+        elif isinstance(error, OSError):
+            message = "Không kết nối được. Kiểm tra địa chỉ, cổng và trạng thái máy chủ."
+        else:
+            LOGGER.exception("Connection screen action failed")
+            message = "Không hoàn tất được thao tác kết nối."
+        self._set_status(message, ERROR)
+
+    def _tick(self) -> None:
+        if self._closing_task is not None:
+            if self._closing_task.done():
+                error = self._closing_task.exception()
+                if error is not None:
+                    LOGGER.error("Connection close failed: %s", type(error).__name__)
+                self._executor.shutdown(wait=False)
+                self.root.destroy()
+                return
+        elif self._task is not None and self._task.done():
+            complete = self._on_complete
+            self._task = self._on_complete = None
+            complete()
+            self._sync_controls()
+        elif self._task is None and self._result is not None and not self.controller.is_connected:
+            self._disconnect("Kết nối với máy chủ đã bị ngắt.", ERROR)
+        self.root.after(75, self._tick)
+
+    def close(self) -> None:
+        if self._closing_task is None:
+            self._closing_task = self._executor.submit(self.controller.disconnect)
+            self._set_status("Đang đóng kết nối…")
+            self._sync_controls()

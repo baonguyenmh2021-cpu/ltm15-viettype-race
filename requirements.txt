@@ -1,0 +1,8 @@
+# LTM15 - VietType Race
+# Python 3.12.10
+
+# Core application uses Python standard library.
+# PostgreSQL dependencies will be added after approval.
+
+psycopg[binary]>=3.2,<4
+python-dotenv>=1,<2

@@ -1,0 +1,13 @@
+"""Shared colors from the VietType Race desktop interface."""
+
+BACKGROUND = "#F5F7FA"
+SURFACE = "#FFFFFF"
+BORDER = "#DCE3EC"
+TEXT = "#172033"
+MUTED = "#64748B"
+BLUE = "#2563EB"
+BLUE_HOVER = "#1D4ED8"
+BLUE_LIGHT = "#DBEAFE"
+HERO = "#E8EFFC"
+SUCCESS = "#15803D"
+ERROR = "#DC2626"
