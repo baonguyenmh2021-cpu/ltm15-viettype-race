@@ -121,6 +121,7 @@ class ServerRuntime:
                 ClientCommand.HELLO: self._hello,
                 ClientCommand.GUEST: self._guest,
                 ClientCommand.LOGOUT: self._logout,
+                ClientCommand.QUIT: self._quit,
             }
             if self._account_worker is not None:
                 routes[ClientCommand.REGISTER] = self._register
@@ -180,6 +181,10 @@ class ServerRuntime:
 
     def _logout(self, context: CommandContext) -> CommandOutcome:
         self._sessions.logout(context.connection_id)
+        return CommandOutcome.ok({})
+
+    def _quit(self, context: CommandContext) -> CommandOutcome:
+        self._sessions.disconnected(context.connection_id)
         return CommandOutcome.ok({})
 
     def _submit_account_job(

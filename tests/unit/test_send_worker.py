@@ -4,7 +4,7 @@
 import socket
 import unittest
 
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from common.commands import ServerMessage
 from common.protocol import encode_message
@@ -122,6 +122,33 @@ class TestSendWorker(unittest.TestCase):
             self.recv_exact(len(expected)),
             expected,
         )
+
+    def test_final_frame_preserves_fifo_and_closes_the_queue(self):
+        self.assertIs(self.connection.enqueue(b"FIRST\n"), EnqueueResult.ACCEPTED)
+        self.assertIs(
+            self.connection.enqueue(b"FINAL\n", close_after="Client quit"),
+            EnqueueResult.ACCEPTED,
+        )
+        self.assertIs(self.connection.enqueue(b"LATE\n"), EnqueueResult.CLOSED)
+
+        self.worker.start()
+        self.assertEqual(self.recv_exact(len(b"FIRST\nFINAL\n")), b"FIRST\nFINAL\n")
+        self.assertEqual(self.client_sock.recv(1), b"")
+        self.worker.join(2)
+        self.assertFalse(self.worker.is_alive())
+        self.assertEqual(self.connection.close_reason, "Client quit")
+
+    def test_expired_final_send_deadline_closes_without_writing(self):
+        self.connection.enqueue(b"QUEUED\n")
+        with patch("server.network.connection.DEFAULT_SEND_TIMEOUT_SECONDS", 0):
+            self.connection.enqueue(b"FINAL\n", close_after="Client quit")
+
+        self.worker.start()
+        self.assertEqual(self.client_sock.recv(1), b"")
+        self.worker.join(2)
+        self.assertFalse(self.worker.is_alive())
+        self.assertEqual(self.connection.close_reason, "Final send deadline exceeded")
+        self.assertTrue(self.connection.send_queue.empty())
 
     # ==============================================
     # SW03 - Unicode payload

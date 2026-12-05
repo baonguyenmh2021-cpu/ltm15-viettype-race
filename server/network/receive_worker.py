@@ -18,7 +18,7 @@ import socket
 import threading
 
 from collections.abc import Callable
-from typing import Final
+from typing import Final, Literal
 
 from common.protocol import (
     DecodedMessage,
@@ -46,8 +46,9 @@ RECV_CHUNK_SIZE: Final[int] = 4096
 
 MessageHandler = Callable[
     [Connection, DecodedMessage],
-    None,
+    Literal[False] | None,
 ]
+# False means the application has accepted the last input and owns closure.
 
 ErrorHandler = Callable[
     [Connection, ProtocolError | ValidationError],
@@ -88,6 +89,7 @@ class ReceiveWorker(threading.Thread):
         connection = self.connection
 
         close_reason = "Receive worker stopped"
+        close_on_exit = True
 
         try:
 
@@ -139,7 +141,9 @@ class ReceiveWorker(threading.Thread):
                         if connection.is_closed:
                             break
 
-                        self._process_frame(frame)
+                        if self._process_frame(frame) is False:
+                            close_on_exit = False
+                            return
 
                         if connection.is_closed:
                             break
@@ -186,7 +190,8 @@ class ReceiveWorker(threading.Thread):
                         "Incomplete TCP frame at EOF"
                     )
 
-            connection.close(close_reason)
+            if close_on_exit:
+                connection.close(close_reason)
 
             LOGGER.debug(
                 "Receive worker stopped: connection=%s",
@@ -200,7 +205,7 @@ class ReceiveWorker(threading.Thread):
     def _process_frame(
         self,
         frame: bytes,
-    ) -> None:
+    ) -> Literal[False] | None:
         """Decode, validate and forward one frame."""
 
         connection = self.connection
@@ -226,7 +231,7 @@ class ReceiveWorker(threading.Thread):
 
             return
 
-        self.on_message(
+        return self.on_message(
             connection,
             message,
         )

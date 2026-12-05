@@ -19,7 +19,7 @@ import threading
 from queue import Empty
 from typing import Final
 
-from server.network.connection import Connection
+from server.network.connection import Connection, FinalFrame
 
 
 LOGGER = logging.getLogger(__name__)
@@ -71,6 +71,15 @@ class SendWorker(threading.Thread):
                     # The connection may have closed
                     # while the worker was waiting.
                     if connection.is_closed:
+                        break
+
+                    if connection.send_drain_expired:
+                        close_reason = "Final send deadline exceeded"
+                        break
+
+                    if isinstance(frame, FinalFrame):
+                        connection.sock.sendall(frame.payload)
+                        close_reason = frame.reason
                         break
 
                     connection.sock.sendall(frame)

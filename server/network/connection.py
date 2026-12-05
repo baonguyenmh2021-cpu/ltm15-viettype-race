@@ -11,10 +11,11 @@ import threading
 import time
 import uuid
 
+from dataclasses import dataclass
 from enum import StrEnum
 from queue import Full, Queue
 
-from common.constants import DEFAULT_SEND_QUEUE_CAPACITY
+from common.constants import DEFAULT_SEND_QUEUE_CAPACITY, DEFAULT_SEND_TIMEOUT_SECONDS
 from common.protocol import FrameBuffer
 
 
@@ -24,6 +25,14 @@ class EnqueueResult(StrEnum):
     ACCEPTED = "ACCEPTED"
     FULL = "FULL"
     CLOSED = "CLOSED"
+
+
+@dataclass(frozen=True, slots=True)
+class FinalFrame:
+    """The last frame the writer may send before it closes the socket."""
+
+    payload: bytes
+    reason: str
 
 
 class Connection:
@@ -56,7 +65,7 @@ class Connection:
         self.frame_buffer = FrameBuffer()
 
         # Outbound frames for the send worker.
-        self.send_queue: Queue[bytes] = Queue(
+        self.send_queue: Queue[bytes | FinalFrame] = Queue(
             maxsize=queue_capacity
         )
 
@@ -64,6 +73,7 @@ class Connection:
         self.closed_event = threading.Event()
         self._close_lock = threading.Lock()
         self._close_reason: str | None = None
+        self._drain_deadline: float | None = None
 
     @property
     def is_closed(self) -> bool:
@@ -78,11 +88,19 @@ class Connection:
         with self._close_lock:
             return self._close_reason
 
+    @property
+    def send_drain_expired(self) -> bool:
+        with self._close_lock:
+            deadline = self._drain_deadline
+        return deadline is not None and time.monotonic() >= deadline
+
     def enqueue(
         self,
         frame: bytes,
+        *,
+        close_after: str | None = None,
     ) -> EnqueueResult:
-        """Queue an encoded frame without blocking."""
+        """Queue a frame without blocking. A final frame seals the queue."""
 
         if not isinstance(frame, bytes) or not frame:
             raise ValueError(
@@ -91,14 +109,18 @@ class Connection:
 
         with self._close_lock:
 
-            if self.is_closed:
+            if self.is_closed or self._drain_deadline is not None:
                 return EnqueueResult.CLOSED
 
             try:
-                self.send_queue.put_nowait(frame)
+                item = frame if close_after is None else FinalFrame(frame, close_after)
+                self.send_queue.put_nowait(item)
 
             except Full:
                 return EnqueueResult.FULL
+
+            if close_after is not None:
+                self._drain_deadline = time.monotonic() + DEFAULT_SEND_TIMEOUT_SECONDS
 
             return EnqueueResult.ACCEPTED
 

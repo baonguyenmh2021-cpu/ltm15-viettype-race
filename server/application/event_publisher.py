@@ -182,7 +182,8 @@ class EventPublisher:
             self._identifier(connection_id)
         return tuple(dict.fromkeys(ids))
 
-    def _deliver(self, ids: tuple[str, ...], frame: bytes) -> PublishReport:
+    def _deliver(self, ids: tuple[str, ...], frame: bytes, *,
+                 close_after: str | None = None) -> PublishReport:
         results = []
         for connection_id in ids:
             connection = self._manager.get(connection_id)
@@ -193,7 +194,7 @@ class EventPublisher:
             elif connection in self._quarantined:
                 status = DeliveryStatus.QUARANTINED
             else:
-                result = connection.enqueue(frame)
+                result = connection.enqueue(frame, close_after=close_after)
                 if result is EnqueueResult.ACCEPTED:
                     status = DeliveryStatus.QUEUED
                 elif result is EnqueueResult.CLOSED:
@@ -253,7 +254,11 @@ class EventPublisher:
                                  _SAFE_ERRORS.get(code, "Request rejected"))
         else:
             raise ValueError("Tracked request requires OK, ERR or DEFERRED.")
-        return self._deliver((connection_id,), frame)
+        close_after = (
+            "Client quit" if command is ClientCommand.QUIT and outcome.status is DispatchStatus.OK
+            else None
+        )
+        return self._deliver((connection_id,), frame, close_after=close_after)
 
     def handle_result(self, result: DispatchResult) -> None:
         """Adapter for CommandDispatcher(on_result=publisher.handle_result)."""

@@ -196,6 +196,43 @@ class TestServerRuntime(unittest.TestCase):
             self.assertNotEqual(guest.payload["data"]["session_id"],
                                 another.payload["data"]["session_id"])
 
+    def test_quit_before_hello_sends_ok_even_when_peer_finishes_writing(self):
+        runtime, results = self.start_runtime(enable_guest=True)
+        address = runtime.network.server.bound_address
+        with patch.object(runtime.network.server, "_on_disconnected",
+                          wraps=runtime.network.server._on_disconnected) as disconnected:
+            with (
+                socket.create_connection(address, timeout=5) as peer,
+                peer.makefile("rb") as reader,
+            ):
+                peer.sendall(encode_message(ClientCommand.QUIT, {"req_id": "quit-first"}))
+                peer.shutdown(socket.SHUT_WR)
+                reply = self.read_reply(reader, ClientCommand.QUIT, "quit-first")
+                self.assertIs(reply.command, ServerMessage.OK)
+                self.assertEqual(reply.payload["data"], {})
+                self.assertEqual(reader.read(1), b"")
+            runtime.request_shutdown()
+            success, report = results.get(timeout=12)
+            self.assertTrue(success, report)
+            disconnected.assert_called_once()
+        self.assertEqual(runtime.network.server.manager.count, 0)
+
+    def test_quit_preserves_earlier_replies_and_discards_later_commands(self):
+        runtime, _ = self.start_runtime(enable_guest=True)
+        address = runtime.network.server.bound_address
+        with (
+            socket.create_connection(address, timeout=5) as peer,
+            peer.makefile("rb") as reader,
+        ):
+            peer.sendall(
+                encode_message(ClientCommand.HELLO, {"req_id": "hello", "version": PROTOCOL_VERSION})
+                + encode_message(ClientCommand.QUIT, {"req_id": "quit"})
+                + encode_message(ClientCommand.GUEST, {"req_id": "too-late", "nickname": "Ánh"})
+            )
+            self.assertIs(self.read_reply(reader, ClientCommand.HELLO, "hello").command, ServerMessage.OK)
+            self.assertIs(self.read_reply(reader, ClientCommand.QUIT, "quit").command, ServerMessage.OK)
+            self.assertEqual(reader.read(1), b"")
+
     def test_guest_nickname_is_unique_until_disconnect(self):
         runtime, _ = self.start_runtime(enable_guest=True)
         address = runtime.network.server.bound_address
@@ -577,6 +614,33 @@ class TestServerRuntime(unittest.TestCase):
             self.assertEqual(moved.payload["data"]["player_id"], player_id)
             self.assertNotEqual(moved.payload["data"]["session_id"],
                                 reused.payload["data"]["session_id"])
+
+    def test_account_quit_closes_tcp_and_releases_player_session(self):
+        runtime, _ = self.start_runtime(account_db=self.account_db())
+        address = runtime.network.server.bound_address
+        fields = {"username": "Ánh", "password": " Demo login 15! "}
+        with (
+            socket.create_connection(address, timeout=5) as first,
+            first.makefile("rb") as first_reader,
+            socket.create_connection(address, timeout=5) as second,
+            second.makefile("rb") as second_reader,
+        ):
+            self.negotiate(first, first_reader)
+            self.negotiate(second, second_reader)
+            player_id = self.register_login_account(first, first_reader, **fields)
+            first_login = self.exchange(first, first_reader, ClientCommand.LOGIN, "login", **fields)
+            self.assertIs(first_login.command, ServerMessage.OK)
+
+            quit_reply = self.exchange(first, first_reader, ClientCommand.QUIT, "quit")
+            self.assertIs(quit_reply.command, ServerMessage.OK)
+            self.assertEqual(quit_reply.payload["data"], {})
+            self.assertEqual(first_reader.read(1), b"")
+
+            second_login = self.exchange(second, second_reader, ClientCommand.LOGIN, "login", **fields)
+            self.assertIs(second_login.command, ServerMessage.OK)
+            self.assertEqual(second_login.payload["data"]["player_id"], player_id)
+            self.assertNotEqual(first_login.payload["data"]["session_id"],
+                                second_login.payload["data"]["session_id"])
 
     def test_login_worker_keeps_tcp_responsive_and_ignores_completion_after_disconnect(self):
         database = self.account_db()

@@ -2,7 +2,9 @@
 
 import logging
 from threading import Event, Lock
+from typing import Literal
 
+from common.commands import ClientCommand
 from common.protocol import DecodedMessage, ProtocolError
 from common.validators import ValidationError
 from server.application.event_admission import AdmissionStatus, EventAdmission
@@ -83,12 +85,16 @@ class NetworkAdapter:
                 return None
             return self._admit(event)
 
-    def _command(self, connection: Connection, message: DecodedMessage) -> None:
+    def _command(self, connection: Connection, message: DecodedMessage) -> Literal[False] | None:
         status = self._admit_ingress(
             connection, EventDraft.from_command(connection.connection_id, message),
         )
         if status not in (None, AdmissionStatus.ACCEPTED, AdmissionStatus.NORMAL_STOPPED):
             connection.close(f"Command admission rejected: {status.value}")
+        if status is AdmissionStatus.ACCEPTED and message.command is ClientCommand.QUIT:
+            # Preserve the write side for the final reply, even if the peer sent FIN.
+            return False
+        return None
 
     def _violation(self, connection: Connection, error: ProtocolError | ValidationError) -> None:
         status = self._admit_ingress(
