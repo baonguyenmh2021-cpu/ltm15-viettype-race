@@ -43,6 +43,11 @@ class ServerConfig:
     server_name: str = "VietType Race"
     loss: float = 0.0
     enable_guest: bool = False
+    postgres_accounts: bool = False
+
+    @property
+    def sessions_enabled(self) -> bool:
+        return self.enable_guest or self.postgres_accounts
 
     @property
     def discovery_enabled(self) -> bool:
@@ -225,6 +230,12 @@ def parse_server_args(
         help="Enable VTRP HELLO negotiation and Guest sessions.",
     )
 
+    parser.add_argument(
+        "--postgres-accounts",
+        action="store_true",
+        help="Use PostgreSQL for account registration and Guest name lookup.",
+    )
+
     args = parser.parse_args(argv)
 
     if args.loss > 0 and args.udp_port is None:
@@ -240,4 +251,5 @@ def parse_server_args(
         server_name=args.server_name,
         loss=args.loss,
         enable_guest=args.enable_guest,
+        postgres_accounts=args.postgres_accounts,
     )

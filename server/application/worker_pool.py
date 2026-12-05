@@ -2,8 +2,9 @@
 
 Author: Nguyen
 Only the coordinator submits jobs. Workers perform detached computations or
-read-only I/O; they must not mutate registries, write DB state, or send TCP
-messages. All completions re-enter the common admission FIFO. A successful
+I/O. A dedicated single-worker pool may own transactional persistence jobs.
+Workers must not mutate registries or send TCP messages. All completions
+re-enter the common admission FIFO. A successful
 submission is not a successful operation, nor a delivered completion.
 Lifecycle must keep admission open until the pool has drained and joined.
 """

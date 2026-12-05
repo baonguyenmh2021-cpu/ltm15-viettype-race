@@ -2,12 +2,11 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from unicodedata import normalize
 from uuid import uuid4
 
 from common.enums import ActivityState, ConnectionState, Role
 from common.error_codes import ErrorCode
-from common.validators import NICKNAME
+from common.validators import NICKNAME, canonical_name
 from server.application.authorization import AuthorizationSnapshot
 from server.application.command_dispatcher import CommandRejected, DispatchContractError
 
@@ -49,6 +48,10 @@ class SessionRegistry:
         if connection_id is None:
             return None
         return self._connections[connection_id].authorization
+
+    def guest_name_active(self, nickname: str) -> bool:
+        self._assert_owner()
+        return canonical_name(nickname) in self._active_nicknames
 
     def connected(self, connection_id: str) -> AuthorizationSnapshot:
         """Record a TCP connection before it processes HELLO."""
@@ -92,7 +95,7 @@ class SessionRegistry:
         if nickname is not None:
             if role is not Role.GUEST or not NICKNAME.check(nickname):
                 raise ValueError("Expected a valid Guest nickname.")
-            nickname_key = normalize("NFC", nickname.strip().casefold())
+            nickname_key = canonical_name(nickname)
             if nickname_key in self._active_nicknames:
                 raise CommandRejected(ErrorCode.NICKNAME_EXISTS)
 

@@ -13,11 +13,11 @@ from types import MappingProxyType
 from typing import Final
 from weakref import WeakSet
 
-from common.commands import ServerMessage
+from common.commands import ClientCommand, ServerMessage, requires_request_id
 from common.error_codes import ErrorCode
 from common.protocol import encode_error, encode_message
 from common.validators import is_identifier
-from server.application.command_dispatcher import DispatchResult, DispatchStatus
+from server.application.command_dispatcher import CommandOutcome, DispatchResult, DispatchStatus
 from server.network.connection import Connection, EnqueueResult
 from server.network.connection_manager import ConnectionManager
 
@@ -218,26 +218,42 @@ class EventPublisher:
         context, outcome = result.context, result.outcome
         if context.expects_reply != (context.request_id is not None):
             raise ValueError("Request ID does not match command class.")
-        self._identifier(context.connection_id)
         if not context.expects_reply:
+            self._identifier(context.connection_id)
             if outcome.status not in (DispatchStatus.NO_REPLY, DispatchStatus.ERR):
                 raise ValueError("Invalid one-way outcome.")
             return PublishReport(suppressed=SuppressionReason.ONE_WAY)
-        self._identifier(context.request_id)
+        return self._publish_reply(
+            context.connection_id, context.command, context.request_id, outcome,
+        )
+
+    def publish_reply(self, connection_id: str, command: ClientCommand,
+                      request_id: str, outcome: CommandOutcome) -> PublishReport:
+        """Publish from correlation metadata without retaining the request body."""
+        self._assert_owner()
+        return self._publish_reply(connection_id, command, request_id, outcome)
+
+    def _publish_reply(self, connection_id: str, command: ClientCommand,
+                       request_id: str, outcome: CommandOutcome) -> PublishReport:
+        self._identifier(connection_id)
+        self._identifier(request_id)
+        if type(command) is not ClientCommand or not requires_request_id(command):
+            raise ValueError("Tracked command required.")
+        if type(outcome) is not CommandOutcome:
+            raise TypeError("Expected CommandOutcome.")
         if outcome.status is DispatchStatus.DEFERRED:
             return PublishReport(suppressed=SuppressionReason.DEFERRED)
         if outcome.status is DispatchStatus.OK:
             frame = encode_message(ServerMessage.OK, {
-                "req_id": context.request_id, "cmd": context.command.value,
-                "data": outcome.copy_data(),
+                "req_id": request_id, "cmd": command.value, "data": outcome.copy_data(),
             })
         elif outcome.status is DispatchStatus.ERR:
             code = outcome.error_code
-            frame = encode_error(code, context.request_id, context.command.value,
+            frame = encode_error(code, request_id, command.value,
                                  _SAFE_ERRORS.get(code, "Request rejected"))
         else:
             raise ValueError("Tracked request requires OK, ERR or DEFERRED.")
-        return self._deliver((context.connection_id,), frame)
+        return self._deliver((connection_id,), frame)
 
     def handle_result(self, result: DispatchResult) -> None:
         """Adapter for CommandDispatcher(on_result=publisher.handle_result)."""

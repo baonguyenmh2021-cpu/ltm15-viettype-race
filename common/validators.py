@@ -173,6 +173,12 @@ def is_identifier(value: object) -> bool:
     )
 
 
+def canonical_name(value: str) -> str:
+    """Use one key for comparing usernames and Guest nicknames."""
+    decomposed = unicodedata.normalize("NFD", value.strip())
+    return unicodedata.normalize("NFC", decomposed.casefold().lower())
+
+
 def is_password(value: object) -> bool:
     """Validate transport limits without trimming."""
 

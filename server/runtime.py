@@ -3,15 +3,17 @@
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from threading import Event, Thread
 
 from common.commands import ClientCommand
 from common.constants import PROTOCOL_VERSION
-from common.enums import Role
+from common.enums import ConnectionState, Role
 from common.error_codes import ErrorCode
+from common.validators import USERNAME, canonical_name
 from server.application.authorization import AuthorizationService
 from server.application.command_dispatcher import (
-    CommandContext, CommandDispatcher, CommandOutcome, CommandRejected,
+    CommandContext, CommandDispatcher, CommandOutcome, CommandRejected, DispatchContractError,
 )
 from server.application.coordinator import ApplicationCoordinator
 from server.application.event_admission import EventAdmission
@@ -20,8 +22,15 @@ from server.application.events import ApplicationEvent, EventType
 from server.application.lifecycle import ApplicationLifecycle, POLL_INTERVAL
 from server.application.network_adapter import NetworkAdapter
 from server.application.session_registry import SessionRegistry
+from server.application.worker_pool import (
+    BackgroundWorkerPool, JobDraft, JobSubmitStatus, WorkerJob, WorkerJobRejected,
+)
+from server.business.auth.passwords import derive_password
 from server.config import ServerConfig
 from server.network.udp_discovery import UDPDiscoveryServer
+from server.repositories.account_repository import (
+    AccountConstraintViolation, AccountRepository, AccountStoreUnavailable,
+)
 
 LOGGER = logging.getLogger(__name__)
 STARTUP_TIMEOUT_SECONDS = 5.0
@@ -40,8 +49,16 @@ def diagnostic_rejection(command: ClientCommand, version: object) -> str | None:
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class _PendingNameRequest:
+    job_id: str
+    command: ClientCommand
+    request_id: str
+    name: str
+
+
 class ServerRuntime:
-    """Run the VTRP diagnostic or Guest application on the coordinator."""
+    """Run the VTRP diagnostic or account application on the coordinator."""
 
     def __init__(self, config: ServerConfig) -> None:
         self._config = config
@@ -52,6 +69,9 @@ class ServerRuntime:
         self._producer_failed = Event()
         self._shutdown_requested = Event()
         self.ready = Event()
+        self._accounts = AccountRepository() if config.postgres_accounts else None
+        self._pending_names: dict[str, _PendingNameRequest] = {}
+        self._reserved_names: set[str] = set()
 
         handlers = {
             EventType.CONNECTED: self._on_connected,
@@ -60,32 +80,43 @@ class ServerRuntime:
             EventType.PROTOCOL_VIOLATION: self._on_violation,
             EventType.SHUTDOWN: self._on_shutdown,
             EventType.TIMER: self._unexpected_event,
-            EventType.WORKER_COMPLETED: self._unexpected_event,
+            EventType.WORKER_COMPLETED: self._on_name_completed,
             EventType.PERSISTENCE_COMPLETED: self._unexpected_event,
         }
         self._coordinator = ApplicationCoordinator(self._admission, handlers)
         self._sessions = SessionRegistry(assert_owner=self._coordinator.assert_owner_thread)
+        self._account_worker = None
+        if self._accounts is not None:
+            self._account_worker = BackgroundWorkerPool(
+                self._admission,
+                {ClientCommand.REGISTER.value: self._store_player,
+                 ClientCommand.GUEST.value: self._check_nickname},
+                assert_owner=self._coordinator.assert_owner_thread,
+                worker_count=1,
+            )
         self.lifecycle = ApplicationLifecycle(
-            self._admission, self._coordinator, None,
+            self._admission, self._coordinator, self._account_worker,
             start_producers=self._start_producers,
             stop_ingress=self._stop_ingress,
             quiesce_producers=self._quiesce_producers,
             disconnect=self.network.disconnect,
             disconnect_capacity=config.max_clients,
         )
-        publisher = EventPublisher(
+        self._publisher = EventPublisher(
             self.network.server.manager,
             resolve_audience=lambda *_: (),
             request_disconnect=self.lifecycle.request_disconnect,
             assert_owner=self._coordinator.assert_owner_thread,
         )
-        if config.enable_guest:
+        if config.sessions_enabled:
             authorization = AuthorizationService(
                 self._sessions.lookup_connection,
                 lookup_session=self._sessions.lookup_session,
                 assert_owner=self._coordinator.assert_owner_thread,
             )
             routes = {ClientCommand.HELLO: self._hello, ClientCommand.GUEST: self._guest}
+            if self._account_worker is not None:
+                routes[ClientCommand.REGISTER] = self._register
             authorize = authorization.authorize
         else:
             routes = {ClientCommand.HELLO: lambda _: CommandOutcome.ok(hello_data())}
@@ -99,7 +130,7 @@ class ServerRuntime:
             routes,
             authorize=authorize,
             assert_owner=self._coordinator.assert_owner_thread,
-            on_result=publisher.handle_result,
+            on_result=self._publisher.handle_result,
         )
 
     def _hello(self, context: CommandContext) -> CommandOutcome:
@@ -113,14 +144,105 @@ class ServerRuntime:
 
     def _guest(self, context: CommandContext) -> CommandOutcome:
         nickname = context.payload.body["nickname"]
+        if self._account_worker is None:
+            return self._open_guest(context.connection_id, nickname)
+        return self._submit_name_job(context, nickname, ErrorCode.NICKNAME_EXISTS)
+
+    def _open_guest(self, connection_id: str, nickname: str) -> CommandOutcome:
         session = self._sessions.open_session(
-            context.connection_id, role=Role.GUEST, nickname=nickname,
+            connection_id, role=Role.GUEST, nickname=nickname,
         )
         return CommandOutcome.ok({
             "session_id": session.session_id,
             "display_name": nickname,
             "role": Role.GUEST.value,
         })
+
+    def _register(self, context: CommandContext) -> CommandOutcome:
+        username = canonical_name(context.payload.body["username"])
+        if not USERNAME.check(username):
+            raise CommandRejected(ErrorCode.INVALID_ARGUMENT)
+        return self._submit_name_job(context, username, ErrorCode.USERNAME_EXISTS)
+
+    def _submit_name_job(self, context: CommandContext, name: str,
+                         duplicate_code: ErrorCode) -> CommandOutcome:
+        connection_id = context.connection_id
+        if connection_id in self._pending_names:
+            raise CommandRejected(ErrorCode.INVALID_STATE)
+        key = canonical_name(name)
+        if key in self._reserved_names or self._sessions.guest_name_active(key):
+            raise CommandRejected(duplicate_code)
+
+        data = {"name": key}
+        if context.command is ClientCommand.REGISTER:
+            data["password"] = context.payload.body["password"]
+            data["display_name"] = context.payload.body["display_name"]
+        result = self._account_worker.submit(JobDraft(
+            operation=context.command.value, connection_id=connection_id,
+            session_generation=0, data=data,
+        ))
+        if result.status in (JobSubmitStatus.FULL, JobSubmitStatus.CONNECTION_FULL):
+            raise CommandRejected(ErrorCode.SERVER_FULL)
+        if not result.accepted:
+            raise DispatchContractError("Account worker rejected a configured job.")
+
+        self._pending_names[connection_id] = _PendingNameRequest(
+            result.job_id, context.command, context.request_id, name,
+        )
+        self._reserved_names.add(key)
+        return CommandOutcome.deferred(result.job_id)
+
+    def _store_player(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            if self._accounts.username_exists(fields["name"]):
+                raise WorkerJobRejected(ErrorCode.USERNAME_EXISTS)
+            digest, salt, iterations = derive_password(fields["password"])
+            player_id = self._accounts.create_player(
+                fields["name"], fields["display_name"], digest, salt, iterations,
+            )
+        except AccountConstraintViolation:
+            raise WorkerJobRejected(ErrorCode.PERSISTENCE_FAILED) from None
+        except AccountStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+        if player_id is None:
+            raise WorkerJobRejected(ErrorCode.USERNAME_EXISTS)
+        return {"player_id": player_id}
+
+    def _check_nickname(self, job: WorkerJob) -> dict[str, object]:
+        try:
+            exists = self._accounts.username_exists(job.copy_data()["name"])
+        except AccountStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+        if exists:
+            raise WorkerJobRejected(ErrorCode.NICKNAME_EXISTS)
+        return {}
+
+    def _on_name_completed(self, event: ApplicationEvent) -> None:
+        connection_id = event.connection_id
+        completion = event.payload
+        pending = self._pending_names.get(connection_id)
+        if (pending is None or pending.job_id != completion.job_id
+                or pending.command.value != completion.operation
+                or completion.session_generation != 0):
+            raise DispatchContractError("Account completion does not match its pending request.")
+
+        del self._pending_names[connection_id]
+        self._reserved_names.remove(canonical_name(pending.name))
+        snapshot = self._sessions.lookup_connection(connection_id)
+        if snapshot is None or snapshot.connection_state is not ConnectionState.CONNECTED:
+            return
+
+        if not completion.succeeded:
+            outcome = CommandOutcome.err(completion.error_code)
+        elif pending.command is ClientCommand.REGISTER:
+            outcome = CommandOutcome.ok(completion.copy_data())
+        else:
+            try:
+                outcome = self._open_guest(connection_id, pending.name)
+            except CommandRejected as error:
+                outcome = CommandOutcome.err(error.code)
+        self._publisher.publish_reply(connection_id, pending.command, pending.request_id, outcome)
 
     def _on_connected(self, event: ApplicationEvent) -> None:
         self._sessions.connected(event.connection_id)
@@ -139,7 +261,11 @@ class ServerRuntime:
             return
         command = event.payload.command
         LOGGER.info("Received: id=%s, command=%s", connection_id, command.value)
-        if not self._config.enable_guest:
+        pending = self._pending_names.get(connection_id)
+        if pending is not None and pending.request_id == event.payload.request_id:
+            self._close(connection_id, "Duplicate in-flight request ID")
+            return
+        if not self._config.sessions_enabled:
             reason = diagnostic_rejection(command, event.payload.body.get("version"))
             if reason is not None:
                 self._close(connection_id, reason)
@@ -184,6 +310,12 @@ class ServerRuntime:
         raise RuntimeError(f"{name} service failed to become ready")
 
     def _start_producers(self) -> None:
+        if self._accounts is not None:
+            try:
+                self._accounts.initialize()
+            except (AccountStoreUnavailable, AccountConstraintViolation):
+                LOGGER.error("Could not initialize PostgreSQL accounts. Check connection settings and schema.")
+                raise
         self._start_service("TCP", self.network.serve_forever, self.network.server.ready)
         if self._config.udp_port is not None:
             _, tcp_port = self.network.server.bound_address

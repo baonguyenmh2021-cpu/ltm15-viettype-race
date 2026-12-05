@@ -1,27 +1,39 @@
 """Loopback checks for the composed server and its lifecycle."""
 
+import os
 import socket
 import threading
 import time
 import unittest
+from hashlib import pbkdf2_hmac
 from queue import Queue
+from unittest.mock import patch
+from uuid import uuid4
 
 from common.commands import ClientCommand, ServerMessage
 from common.constants import PROTOCOL_VERSION
 from common.error_codes import ErrorCode
 from common.protocol import decode_message, encode_message
 from server.config import ServerConfig
+from server.business.auth.passwords import derive_password
 from server.runtime import ServerRuntime
 
 
 class TestServerRuntime(unittest.TestCase):
-    def start_runtime(self, *, enable_guest=False):
+    def start_runtime(self, *, enable_guest=False, account_db=None):
         runtimes = Queue(maxsize=1)
         results = Queue(maxsize=1)
 
         def supervise():
-            config = ServerConfig("127.0.0.1", 0, 4, enable_guest=enable_guest)
-            runtime = ServerRuntime(config)
+            config = ServerConfig(
+                "127.0.0.1", 0, 4, enable_guest=enable_guest,
+                postgres_accounts=account_db is not None,
+            )
+            if account_db is None:
+                runtime = ServerRuntime(config)
+            else:
+                with patch.dict(os.environ, {"LTM15_POSTGRES_DSN": account_db}):
+                    runtime = ServerRuntime(config)
             runtimes.put(runtime)
             results.put((runtime.run(), runtime.lifecycle.report))
 
@@ -189,3 +201,173 @@ class TestServerRuntime(unittest.TestCase):
                     self.assert_error(reply, ErrorCode.NICKNAME_EXISTS)
                     time.sleep(0.02)
                 self.fail("Nickname was not released after the first connection closed.")
+
+    def account_db(self):
+        dsn = os.environ.get("LTM15_TEST_POSTGRES_DSN")
+        if not dsn:
+            self.skipTest("Set LTM15_TEST_POSTGRES_DSN to a PostgreSQL test database.")
+        import psycopg
+        from psycopg import sql
+        from psycopg.conninfo import make_conninfo
+
+        schema_name = f"ltm15_test_{uuid4().hex}"
+        schema = sql.Identifier(schema_name)
+        with psycopg.connect(dsn) as connection:
+            connection.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+
+        def drop_schema():
+            with psycopg.connect(dsn) as connection:
+                connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
+
+        self.addCleanup(drop_schema)
+        return make_conninfo(dsn, options=f"-c search_path={schema_name}")
+
+    def negotiate(self, peer, reader):
+        response = self.exchange(
+            peer, reader, ClientCommand.HELLO, "hello", version=PROTOCOL_VERSION,
+        )
+        self.assertIs(response.command, ServerMessage.OK)
+
+    def test_register_stores_only_derived_password_and_keeps_connection(self):
+        database = self.account_db()
+        import psycopg
+
+        runtime, _ = self.start_runtime(account_db=database)
+        password = "Unique demo password 15!"
+        with socket.create_connection(runtime.network.server.bound_address, timeout=5) as peer:
+            with peer.makefile("rb") as reader:
+                self.assert_error(self.exchange(
+                    peer, reader, ClientCommand.REGISTER, "before-hello",
+                    username="Lan", password=password, display_name="Lan",
+                ), ErrorCode.INVALID_STATE)
+                self.negotiate(peer, reader)
+
+                player_ids = []
+                for username in ("Lan", "Linh"):
+                    response = self.exchange(
+                        peer, reader, ClientCommand.REGISTER, f"create-{username}",
+                        username=username, password=password, display_name=username,
+                    )
+                    self.assertIs(response.command, ServerMessage.OK)
+                    data = response.payload["data"]
+                    self.assertEqual(set(data), {"player_id"})
+                    self.assertGreater(data["player_id"], 0)
+                    player_ids.append(data["player_id"])
+
+                self.assert_error(self.exchange(
+                    peer, reader, ClientCommand.GUEST, "taken", nickname=" LAN ",
+                ), ErrorCode.NICKNAME_EXISTS)
+                guest = self.exchange(
+                    peer, reader, ClientCommand.GUEST, "after-register", nickname="Khách",
+                )
+                self.assertIs(guest.command, ServerMessage.OK)
+                self.assertEqual(guest.payload["data"]["role"], "GUEST")
+
+        with psycopg.connect(database) as connection:
+            accounts = connection.execute(
+                """SELECT account_id, username, password_hash, password_salt,
+                          password_iterations, role, status
+                   FROM accounts ORDER BY account_id"""
+            ).fetchall()
+        self.assertEqual([row[0] for row in accounts], player_ids)
+        self.assertEqual([row[1] for row in accounts], ["lan", "linh"])
+        self.assertNotEqual(accounts[0][3], accounts[1][3])
+        for _, _, digest, salt, iterations, role, status in accounts:
+            self.assertEqual((role, status), ("PLAYER", "ACTIVE"))
+            self.assertEqual(len(salt), 16)
+            self.assertEqual(iterations, 600_000)
+            self.assertEqual(digest, pbkdf2_hmac("sha256", password.encode(), salt, iterations))
+
+    def test_duplicate_username_rejected_after_server_restart(self):
+        database = self.account_db()
+        import psycopg
+
+        runtime, results = self.start_runtime(account_db=database)
+        fields = {"username": "Ánh", "password": "Demo password 123!", "display_name": "Ánh"}
+        with socket.create_connection(runtime.network.server.bound_address, timeout=5) as peer:
+            with peer.makefile("rb") as reader:
+                self.negotiate(peer, reader)
+                reply = self.exchange(peer, reader, ClientCommand.REGISTER, "original", **fields)
+                self.assertIs(reply.command, ServerMessage.OK)
+        runtime.request_shutdown()
+        success, report = results.get(timeout=12)
+        self.assertTrue(success, report)
+
+        restarted, _ = self.start_runtime(account_db=database)
+        with socket.create_connection(restarted.network.server.bound_address, timeout=5) as peer:
+            with peer.makefile("rb") as reader:
+                self.negotiate(peer, reader)
+                fields["username"] = " a\u0301nh "
+                self.assert_error(self.exchange(
+                    peer, reader, ClientCommand.REGISTER, "duplicate", **fields,
+                ), ErrorCode.USERNAME_EXISTS)
+                self.assert_error(self.exchange(
+                    peer, reader, ClientCommand.GUEST, "reserved", nickname="Ánh",
+                ), ErrorCode.NICKNAME_EXISTS)
+        with psycopg.connect(database) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM accounts").fetchone(), (1,))
+
+    def test_background_registration_allows_other_connections_and_drains_on_shutdown(self):
+        database = self.account_db()
+        import psycopg
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        def gated_derivation(password):
+            entered.set()
+            if not release.wait(10):
+                raise TimeoutError("Registration test did not release the worker.")
+            return derive_password(password)
+
+        with patch("server.runtime.derive_password", side_effect=gated_derivation):
+            runtime, results = self.start_runtime(account_db=database)
+            address = runtime.network.server.bound_address
+            try:
+                with socket.create_connection(address, timeout=5) as first:
+                    with first.makefile("rb") as reader:
+                        self.negotiate(first, reader)
+                        first.sendall(encode_message(ClientCommand.REGISTER, {
+                            "req_id": "pending", "username": "Mây",
+                            "password": "Demo password 456!", "display_name": "Mây",
+                        }))
+                        self.assertTrue(entered.wait(5))
+                        self.assert_error(self.exchange(
+                            first, reader, ClientCommand.GUEST, "same-socket", nickname="Khách",
+                        ), ErrorCode.INVALID_STATE)
+                        with socket.create_connection(address, timeout=5) as second:
+                            with second.makefile("rb") as second_reader:
+                                self.negotiate(second, second_reader)
+                                self.assert_error(self.exchange(
+                                    second, second_reader, ClientCommand.REGISTER, "competing",
+                                    username="MÂY", password="Other demo password!", display_name="Mai",
+                                ), ErrorCode.USERNAME_EXISTS)
+                runtime.request_shutdown()
+            finally:
+                release.set()
+            success, report = results.get(timeout=12)
+            self.assertTrue(success, report)
+            self.assertEqual(report.outstanding_jobs, 0)
+            self.assertTrue(report.producers_quiesced)
+        with psycopg.connect(database) as connection:
+            self.assertEqual(connection.execute("SELECT username FROM accounts").fetchall(), [("mây",)])
+
+    def test_database_failure_returns_error_without_closing_connection(self):
+        database = self.account_db()
+        import psycopg
+
+        runtime, _ = self.start_runtime(account_db=database)
+        with psycopg.connect(database) as connection:
+            connection.execute("DROP TABLE accounts")
+
+        with socket.create_connection(runtime.network.server.bound_address, timeout=5) as peer:
+            with peer.makefile("rb") as reader:
+                self.negotiate(peer, reader)
+                self.assert_error(self.exchange(
+                    peer, reader, ClientCommand.REGISTER, "unavailable",
+                    username="Lan", password="Demo password 789!", display_name="Lan",
+                ), ErrorCode.DATABASE_UNAVAILABLE)
+                self.assert_error(self.exchange(
+                    peer, reader, ClientCommand.REGISTER, "retry",
+                    username="Lan", password="Demo password 789!", display_name="Lan",
+                ), ErrorCode.DATABASE_UNAVAILABLE)
