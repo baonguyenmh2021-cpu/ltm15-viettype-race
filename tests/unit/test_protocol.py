@@ -1,7 +1,7 @@
 import unittest
 from common.commands import ClientCommand,ServerMessage,DiscoveryMessage
 from common.constants import MAX_TCP_FRAME_BYTES,MAX_UDP_DATAGRAM_BYTES
-from common.error_codes import DraftErrorCode as E
+from common.error_codes import ErrorCode as E
 from common.protocol import ProtocolError,encode_message,decode_message,encode_error,encode_discovery,decode_discovery
 from tests.unit.test_validators import CLIENT_EXAMPLES
 
@@ -60,11 +60,31 @@ class TestProtocol(unittest.TestCase):
         raw=encode_message(ClientCommand.CHAT_ROOM,payload)
         self.assertIn(payload['content'].encode('utf-8'),raw)
         self.assertEqual(decode_message(raw[:-1],from_client=True).payload,payload)
-    def test_error_draft_guard(self):
-        raw=encode_error(E.INVALID_STATE,None,None,'Invalid state')
-        self.assertTrue(raw.startswith(b'ERR|3|'))
-        self.assertIsNone(decode_message(raw[:-1],from_client=False).payload['req_id'])
-        with self.assertRaises(RuntimeError): encode_error(E.INVALID_UTF8,None,None,'Invalid UTF-8')
+    def test_all_error_codes_roundtrip_without_opt_in(self):
+        payload = {"req_id": "q1", "cmd": "LOGIN", "message": "Yêu cầu bị từ chối"}
+        for code in E:
+            with self.subTest(code=code):
+                raw = encode_error(code, **payload)
+                self.assertTrue(raw.startswith(f"ERR|{int(code)}|".encode("ascii")))
+                self.assertTrue(raw.endswith(b"\n"))
+                decoded = decode_message(raw[:-1], from_client=False)
+                self.assertIs(decoded.command, ServerMessage.ERR)
+                self.assertEqual(decoded.error_code, int(code))
+                self.assertEqual(decoded.payload, payload)
+
+    def test_error_without_request_context(self):
+        raw = encode_error(E.INVALID_UTF8, None, None, "Invalid UTF-8")
+        self.assertEqual(raw, b'ERR|6|{"req_id":null,"cmd":null,"message":"Invalid UTF-8"}\n')
+        self.assertEqual(
+            raw,
+            encode_error(E.INVALID_UTF8, None, None, "Invalid UTF-8", allow_draft=True),
+        )
+
+    def test_decode_preserves_unknown_positive_error_number(self):
+        raw = b'ERR|9999|{"req_id":null,"cmd":null,"message":"Unknown error"}'
+        self.assertEqual(decode_message(raw, from_client=False).error_code, 9999)
+        with self.assertRaises(TypeError):
+            encode_error(9999, None, None, "Unknown error")
     def test_invalid_json(self):
         for body in (b'{',b'[]',b'null',b'{"a":1,"a":2}',b'{"a":{"b":1,"b":2}}',b'{"a":NaN}',b'{"a":Infinity}',b'{"a":-Infinity}',b'{"a":1e999}',br'{"a":"\ud800"}'):
             with self.subTest(body=body): self.reject(lambda:decode_message(b'LOGIN|'+body,from_client=True),E.INVALID_MESSAGE)

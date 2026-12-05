@@ -2,24 +2,23 @@
 """
 LTM15 - VietType Race.
 
-Draft VTRP error code definitions.
+VTRP v1.0 wire error codes finalized in N06.0.
 Reference: VTRP Protocol Specification v1.0, Section 4.
 Author: Nguyen
 
-The numeric mapping is provisional until the legacy
-group assignment error codes have been audited.
+BTN4–BTN7 chat protocols retain their own error numbers.
 """
 
 from enum import IntEnum, unique
 from typing import Final
 
 
-ERROR_CODES_FINALIZED: Final[bool] = False
+ERROR_CODES_FINALIZED: Final[bool] = True
 
 
 @unique
-class DraftErrorCode(IntEnum):
-    """Provisional error codes for the VTRP protocol."""
+class ErrorCode(IntEnum):
+    """Stable numeric values for VTRP v1.0 ERR frames."""
 
     # ==================================================
     # 1. PROTOCOL AND NETWORK (001 - 010)
@@ -118,3 +117,7 @@ class DraftErrorCode(IntEnum):
     INVALID_PRACTICE_ID = 703
     PRACTICE_TIMEOUT = 704
     PRACTICE_ALREADY_FINISHED = 705
+
+
+# Compatibility for the N01–N05 modules and tests.
+DraftErrorCode = ErrorCode

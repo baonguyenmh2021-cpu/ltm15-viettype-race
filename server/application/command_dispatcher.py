@@ -93,7 +93,7 @@ class DispatchStatus(StrEnum):
 class CommandRejected(Exception):
     """Expected rejection from authorization or a business handler.
 
-    Carries a provisional internal code only. A publisher will choose a safe
+    Carries an error code only. A publisher will choose a safe
     public message and finalized wire code. Do not attach credentials here.
     """
     def __init__(self, code: DraftErrorCode) -> None:

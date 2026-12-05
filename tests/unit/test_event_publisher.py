@@ -115,17 +115,27 @@ class TestEventPublisher(unittest.TestCase):
         self.assertEqual(msg.payload, {"req_id": "q1", "cmd": "HELLO", "message": "Invalid state"})
         self.assert_empty(self.b, self.c)
 
-    def test_06_unfinalized_err_blocked_by_default(self):
-        from common.error_codes import ERROR_CODES_FINALIZED
-        result = self.result(CommandOutcome.err(DraftErrorCode.FORBIDDEN))
-        if not ERROR_CODES_FINALIZED:
-            with self.assertRaises(RuntimeError):
-                self.publisher.publish_result(result)
-            self.assert_empty(self.a, self.b, self.c)
-        else:
-            self.assertEqual(self.publisher.publish_result(result).queued_count, 1)
+    def test_06_finalized_errors_publish_by_default(self):
+        cases = (
+            (DraftErrorCode.FORBIDDEN, 102, "Permission denied"),
+            (DraftErrorCode.INVALID_CREDENTIALS, 103, "Invalid credentials"),
+            (DraftErrorCode.USERNAME_EXISTS, 104, "Username unavailable"),
+            (DraftErrorCode.DATABASE_UNAVAILABLE, 501, "Database unavailable"),
+        )
+        for code, wire_number, message in cases:
+            with self.subTest(code=code):
+                result = self.result(CommandOutcome.err(code))
+                self.assertEqual(self.publisher.publish_result(result).queued_count, 1)
+                decoded = self.pop(self.a)
+                self.assertIs(decoded.command, ServerMessage.ERR)
+                self.assertEqual(decoded.error_code, wire_number)
+                self.assertEqual(
+                    decoded.payload,
+                    {"req_id": "q1", "cmd": "HELLO", "message": message},
+                )
+                self.assert_empty(self.b, self.c)
 
-    def test_07_explicit_draft_opt_in(self):
+    def test_07_legacy_keyword_is_accepted(self):
         publisher = self.make_publisher(allow_draft_errors=True)
         publisher.publish_result(self.result(CommandOutcome.err(DraftErrorCode.FORBIDDEN)))
         msg = self.pop(self.a)

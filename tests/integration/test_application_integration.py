@@ -17,7 +17,7 @@ from common.commands import ClientCommand as C, ServerMessage as M
 from common.constants import PROTOCOL_VERSION
 from common.enums import (ActivityState as A, ConnectionState as S, Role as R,
                           RoomState as W, ParticipantState as P)
-from common.error_codes import DraftErrorCode as E, ERROR_CODES_FINALIZED
+from common.error_codes import ErrorCode as E
 from common.protocol import decode_message, encode_message, ProtocolError
 from server.application.authorization import AuthorizationService, AuthorizationSnapshot
 from server.application.command_dispatcher import (CommandDispatcher, CommandOutcome,
@@ -40,7 +40,7 @@ class Harness:
     """Local composition fixture, never imported by production server code."""
 
     def __init__(self, case, *, normal_capacity=32, control_reserve=16,
-                 allow_draft_errors=True, handlers=None, job_handler=None):
+                 handlers=None, job_handler=None):
         self.case = case
         self.admission = EventAdmission(normal_capacity, control_reserve)
         self.manager = ConnectionManager(max_clients=8)
@@ -75,8 +75,7 @@ class Harness:
             disconnect_capacity=8)
         self.publisher = EventPublisher(self.manager, resolve_audience=self.resolve,
             request_disconnect=self.lifecycle.request_disconnect,
-            assert_owner=self.coordinator.assert_owner_thread,
-            allow_draft_errors=allow_draft_errors)
+            assert_owner=self.coordinator.assert_owner_thread)
         auth = AuthorizationService(self.sessions.get, lookup_session=self.lookup_session,
                                     assert_owner=self.coordinator.assert_owner_thread)
         routes = {C.HELLO: self.hello, C.GUEST: self.guest, C.LOGOUT: self.logout,
@@ -602,21 +601,21 @@ class TestApplicationIntegration(unittest.TestCase):
         self.assertLess(types.index(EventType.WORKER_COMPLETED), types.index(EventType.DISCONNECT))
         self.assertEqual([t[0] for t in h.trace], list(range(1, len(h.trace) + 1)))
 
-    # AI15: production default codec gate must not silently emit draft errors.
-    def test_15_draft_error_gate(self):
-        h = self.make(allow_draft_errors=False)
-        h.add("g", state=S.AUTHENTICATED, role=R.GUEST, activity=A.LOBBY); h.start()
-        seq = h.submit("g", C.GET_PROFILE, "q1")
-        if ERROR_CODES_FINALIZED:
-            h.wait_processed(seq)
-            self.assert_reply(h.frames("g")[0], "q1", C.GET_PROFILE, E.FORBIDDEN)
-            h.clean_stop()
-        else:
-            h.wait_for(lambda: h.coordinator.state is CoordinatorState.FAILED, allow_failed=True)
-            self.assertEqual(h.frames("g"), [])
-            self.assertFalse(h.lifecycle.poll())
-            self.assertFalse(h.lifecycle.shutdown(WAIT).clean)
+    # AI15: authorization rejection is published and the same connection stays usable.
+    def test_15_finalized_error_preserves_coordinator(self):
+        h = self.make()
+        h.add("g", state=S.AUTHENTICATED, role=R.GUEST, activity=A.LOBBY)
+        h.start()
+        h.send("g", C.GET_PROFILE, "q1")
+        rejection, = h.frames("g")
+        self.assert_reply(rejection, "q1", C.GET_PROFILE, E.FORBIDDEN)
         self.assertEqual(h.calls, [])
+        self.assertIs(h.coordinator.state, CoordinatorState.RUNNING)
+
+        h.send("g", C.LOGOUT, "q2")
+        reply, = h.frames("g")
+        self.assert_reply(reply, "q2", C.LOGOUT)
+        h.clean_stop()
 
     # AI16: codec error converted to safe internal event, no command dispatch.
     def test_16_protocol_violation_event(self):

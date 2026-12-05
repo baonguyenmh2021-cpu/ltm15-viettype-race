@@ -6,7 +6,7 @@ Shared input validators and request schemas.
 Reference: VTRP Protocol Specification v1.0.
 Author: Nguyen
 
-Error codes and additional schema limits are provisional.
+Additional schema limits are provisional.
 This module does not perform authentication, authorization,
 database access or business state validation.
 """

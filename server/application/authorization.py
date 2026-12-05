@@ -6,7 +6,7 @@ SRS NFR-09, BR-09, BR-71..73, DEC-24. Policy remains a design baseline.
 Only trusted, coordinator-owned registry adapters may supply snapshots.
 This guard checks command eligibility, not passwords, database ownership,
 timing/scoring, room admission, or persistence. No blocking I/O is allowed.
-DraftErrorCode is internal; no finalized wire mapping is implied.
+Authorization selects an error code and leaves wire encoding to the publisher.
 """
 
 from collections.abc import Callable, Mapping

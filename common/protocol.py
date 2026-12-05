@@ -9,7 +9,6 @@ References:
 - VTRP Protocol Specification v1.0.
 - BTN7, protocol.py: ENCODING, SEP and line framing.
 
-Error code mapping remains provisional.
 TCP stream buffering is implemented separately in N01.9.
 """
 
@@ -37,7 +36,7 @@ from common.constants import (
 
 from common.error_codes import (
     DraftErrorCode,
-    ERROR_CODES_FINALIZED,
+    ErrorCode,
 )
 
 
@@ -331,28 +330,20 @@ def encode_message(
 # ==================================================
 
 def encode_error(
-    code: DraftErrorCode,
+    code: ErrorCode,
     req_id: str | None,
     cmd: str | None,
     message: str,
     *,
     allow_draft: bool = False,
 ) -> bytes:
-    """Encode ERR|code|JSON followed by LF."""
+    """Encode ERR|code|JSON followed by LF.
 
-    if not isinstance(code, DraftErrorCode):
-        raise TypeError("Expected DraftErrorCode")
+    The legacy allow_draft keyword is accepted for caller compatibility.
+    """
 
-    # Only error 3 is confirmed directly by LTM15.
-    # Other numeric mappings require baseline review.
-    if (
-        not ERROR_CODES_FINALIZED
-        and code is not DraftErrorCode.INVALID_STATE
-        and not allow_draft
-    ):
-        raise RuntimeError(
-            "Error code mapping is not finalized."
-        )
+    if not isinstance(code, ErrorCode):
+        raise TypeError("Expected ErrorCode")
 
     if req_id is not None and not isinstance(
         req_id, str
@@ -449,8 +440,7 @@ def decode_message(
                 "Invalid error code.",
             )
 
-        # Preserve the numeric wire value.
-        # Do not assume the draft mapping is final.
+        # Keep unknown numbers readable for clients of newer peers.
         error_code = int(code_text)
 
     payload = _decode_json(content)

@@ -3,7 +3,7 @@
 Author: Nguyen
 N05.1: data contracts only. Admission owns sequence/timestamp and queueing.
 No socket, thread, live exception, or mutable business object crosses this
-boundary. Internal error codes are provisional and are not wire responses.
+boundary. An event carries the error code for later handling.
 """
 
 from collections.abc import Mapping
@@ -157,7 +157,7 @@ class ProtocolViolationPayload:
 
     def __post_init__(self) -> None:
         if not isinstance(self.code, DraftErrorCode):
-            raise ValueError("Expected a provisional DraftErrorCode.")
+            raise ValueError("Expected an ErrorCode.")
         if self.field_name is not None and type(self.field_name) is not str:
             raise ValueError("field_name must be text or None.")
 

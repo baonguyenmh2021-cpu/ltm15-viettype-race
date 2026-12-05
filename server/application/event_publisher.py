@@ -14,7 +14,7 @@ from typing import Final
 from weakref import WeakSet
 
 from common.commands import ServerMessage
-from common.error_codes import DraftErrorCode
+from common.error_codes import ErrorCode
 from common.protocol import encode_error, encode_message
 from common.validators import is_identifier
 from server.application.command_dispatcher import DispatchResult, DispatchStatus
@@ -103,14 +103,22 @@ DisconnectRequester = Callable[[str, str], None]
 OwnerGuard = Callable[[], None]
 
 # Fixed public messages, never an exception's raw text or a request payload.
-# All codes still pass through the existing codec's draft-code gate.
 _SAFE_ERRORS: Final = MappingProxyType({
-    DraftErrorCode.INVALID_STATE: "Invalid state",
-    DraftErrorCode.FORBIDDEN: "Permission denied",
-    DraftErrorCode.UNAUTHENTICATED: "Authentication required",
-    DraftErrorCode.INVALID_CREDENTIALS: "Invalid credentials",
-    DraftErrorCode.FEATURE_DISABLED: "Feature unavailable",
-    DraftErrorCode.ROOM_FULL: "Room is full",
+    ErrorCode.INVALID_STATE: "Invalid state",
+    ErrorCode.VERSION_MISMATCH: "Protocol version mismatch",
+    ErrorCode.INTERNAL_ERROR: "Internal error",
+    ErrorCode.FEATURE_DISABLED: "Feature unavailable",
+    ErrorCode.UNAUTHENTICATED: "Authentication required",
+    ErrorCode.FORBIDDEN: "Permission denied",
+    ErrorCode.INVALID_CREDENTIALS: "Invalid credentials",
+    ErrorCode.USERNAME_EXISTS: "Username unavailable",
+    ErrorCode.NICKNAME_EXISTS: "Nickname unavailable",
+    ErrorCode.ALREADY_LOGGED_IN: "An active session already exists",
+    ErrorCode.ACCOUNT_LOCKED: "Account unavailable",
+    ErrorCode.INVALID_PASSWORD: "Invalid password",
+    ErrorCode.ROOM_FULL: "Room is full",
+    ErrorCode.DATABASE_UNAVAILABLE: "Database unavailable",
+    ErrorCode.PERSISTENCE_FAILED: "Unable to save requested changes",
 })
 
 
@@ -136,6 +144,7 @@ class EventPublisher:
                  request_disconnect: DisconnectRequester,
                  assert_owner: OwnerGuard,
                  allow_draft_errors: bool = False) -> None:
+        """Keep the legacy keyword available to existing callers."""
         if not isinstance(manager, ConnectionManager):
             raise TypeError("Expected ConnectionManager.")
         if not all(callable(fn) for fn in (resolve_audience, request_disconnect, assert_owner)):
@@ -146,7 +155,6 @@ class EventPublisher:
         self._resolve_audience = resolve_audience
         self._request_disconnect = request_disconnect
         self._assert_owner = assert_owner
-        self._allow_draft_errors = allow_draft_errors
         self._quarantined: WeakSet[Connection] = WeakSet()
 
     @staticmethod
@@ -226,8 +234,7 @@ class EventPublisher:
         elif outcome.status is DispatchStatus.ERR:
             code = outcome.error_code
             frame = encode_error(code, context.request_id, context.command.value,
-                                 _SAFE_ERRORS.get(code, "Request rejected"),
-                                 allow_draft=self._allow_draft_errors)
+                                 _SAFE_ERRORS.get(code, "Request rejected"))
         else:
             raise ValueError("Tracked request requires OK, ERR or DEFERRED.")
         return self._deliver((context.connection_id,), frame)
