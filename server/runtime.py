@@ -5,9 +5,10 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Event, Thread
+from uuid import uuid4
 
-from common.commands import ClientCommand
-from common.constants import PROTOCOL_VERSION
+from common.commands import ClientCommand, ServerMessage
+from common.constants import HEARTBEAT_INTERVAL_SECONDS, HEARTBEAT_TIMEOUT_SECONDS, PROTOCOL_VERSION
 from common.enums import ConnectionState, Role
 from common.error_codes import ErrorCode
 from common.validators import USERNAME, canonical_name
@@ -18,7 +19,7 @@ from server.application.command_dispatcher import (
 from server.application.coordinator import ApplicationCoordinator
 from server.application.event_admission import EventAdmission
 from server.application.event_publisher import EventPublisher
-from server.application.events import ApplicationEvent, EventType
+from server.application.events import ApplicationEvent, EventDraft, EventType, TimerPayload
 from server.application.lifecycle import ApplicationLifecycle, POLL_INTERVAL
 from server.application.network_adapter import NetworkAdapter
 from server.application.session_registry import SessionRegistry
@@ -35,6 +36,9 @@ from server.repositories.account_repository import (
 LOGGER = logging.getLogger(__name__)
 STARTUP_TIMEOUT_SECONDS = 5.0
 DIAGNOSTIC_MODE = "NETWORK_SMOKE_TEST"
+NANOSECONDS_PER_SECOND = 1_000_000_000
+HEARTBEAT_TICK_NS = 100_000_000
+HEARTBEAT_TIMER = "HEARTBEAT"
 
 
 def hello_data() -> dict[str, str]:
@@ -57,12 +61,21 @@ class _PendingAccountRequest:
     name: str
 
 
+@dataclass(slots=True)
+class _Heartbeat:
+    next_ping_ns: int
+    expires_at_ns: int
+
+
 class ServerRuntime:
     """Run the VTRP diagnostic or account application on the coordinator."""
 
-    def __init__(self, config: ServerConfig) -> None:
+    def __init__(
+        self, config: ServerConfig, *, clock_ns: Callable[[], int] = time.monotonic_ns,
+    ) -> None:
         self._config = config
-        self._admission = EventAdmission()
+        self._clock_ns = clock_ns
+        self._admission = EventAdmission(clock_ns=clock_ns)
         self.network = NetworkAdapter(config, self._admission)
         self._discovery: UDPDiscoveryServer | None = None
         self._threads: list[Thread] = []
@@ -72,6 +85,11 @@ class ServerRuntime:
         self._accounts = AccountRepository() if config.postgres_accounts else None
         self._pending_accounts: dict[str, _PendingAccountRequest] = {}
         self._reserved_names: set[str] = set()
+        self._heartbeats: dict[str, _Heartbeat] = {}
+        self._ping_interval_ns = int(HEARTBEAT_INTERVAL_SECONDS * NANOSECONDS_PER_SECOND)
+        self._pong_timeout_ns = int(HEARTBEAT_TIMEOUT_SECONDS * NANOSECONDS_PER_SECOND)
+        self._heartbeat_tick_pending = Event()
+        self._next_heartbeat_tick_ns = 0
 
         handlers = {
             EventType.CONNECTED: self._on_connected,
@@ -79,7 +97,7 @@ class ServerRuntime:
             EventType.COMMAND: self._on_command,
             EventType.PROTOCOL_VIOLATION: self._on_violation,
             EventType.SHUTDOWN: self._on_shutdown,
-            EventType.TIMER: self._unexpected_event,
+            EventType.TIMER: self._on_timer,
             EventType.WORKER_COMPLETED: self._on_account_completed,
             EventType.PERSISTENCE_COMPLETED: self._unexpected_event,
         }
@@ -122,6 +140,7 @@ class ServerRuntime:
                 ClientCommand.GUEST: self._guest,
                 ClientCommand.LOGOUT: self._logout,
                 ClientCommand.QUIT: self._quit,
+                ClientCommand.PONG: self._pong,
             }
             if self._account_worker is not None:
                 routes[ClientCommand.REGISTER] = self._register
@@ -145,7 +164,13 @@ class ServerRuntime:
     def _hello(self, context: CommandContext) -> CommandOutcome:
         if context.payload.body["version"] != PROTOCOL_VERSION:
             raise CommandRejected(ErrorCode.VERSION_MISMATCH)
-        self._sessions.complete_hello(context.connection_id)
+        connection_id = context.connection_id
+        self._sessions.complete_hello(connection_id)
+        now_ns = self._clock_ns()
+        self._heartbeats[connection_id] = _Heartbeat(
+            next_ping_ns=now_ns + self._ping_interval_ns,
+            expires_at_ns=now_ns + self._pong_timeout_ns,
+        )
         return CommandOutcome.ok({
             "version": PROTOCOL_VERSION,
             "server_name": self._config.server_name,
@@ -184,8 +209,16 @@ class ServerRuntime:
         return CommandOutcome.ok({})
 
     def _quit(self, context: CommandContext) -> CommandOutcome:
-        self._sessions.disconnected(context.connection_id)
+        self._forget_connection(context.connection_id)
         return CommandOutcome.ok({})
+
+    def _pong(self, context: CommandContext) -> CommandOutcome:
+        # Authorization has matched the PONG to the current pending PING.
+        heartbeat = self._heartbeats[context.connection_id]
+        if context.received_at_ns < heartbeat.expires_at_ns:
+            heartbeat.expires_at_ns = context.received_at_ns + self._pong_timeout_ns
+            self._sessions.set_pending_ping(context.connection_id, None)
+        return CommandOutcome.no_reply()
 
     def _submit_account_job(
         self, context: CommandContext, name: str, *, reserve_error: ErrorCode | None = None,
@@ -313,11 +346,15 @@ class ServerRuntime:
         self._sessions.connected(event.connection_id)
 
     def _on_disconnect(self, event: ApplicationEvent) -> None:
-        self._sessions.disconnected(event.connection_id)
+        self._forget_connection(event.connection_id)
+
+    def _forget_connection(self, connection_id: str) -> None:
+        self._heartbeats.pop(connection_id, None)
+        self._sessions.disconnected(connection_id)
 
     def _close(self, connection_id: str, reason: str) -> None:
         # Suppress queued commands while the supervisor closes the socket.
-        self._sessions.disconnected(connection_id)
+        self._forget_connection(connection_id)
         self.lifecycle.request_disconnect(connection_id, reason)
 
     def _on_command(self, event: ApplicationEvent) -> None:
@@ -325,7 +362,8 @@ class ServerRuntime:
         if self._sessions.lookup_connection(connection_id) is None:
             return
         command = event.payload.command
-        LOGGER.info("Received: id=%s, command=%s", connection_id, command.value)
+        if command is not ClientCommand.PONG:
+            LOGGER.info("Received: id=%s, command=%s", connection_id, command.value)
         pending = self._pending_accounts.get(connection_id)
         if pending is not None and pending.request_id == event.payload.request_id:
             self._close(connection_id, "Duplicate in-flight request ID")
@@ -348,6 +386,42 @@ class ServerRuntime:
         # Ingress was stopped at the barrier. Keep tracking transport state
         # until each final DISCONNECT arrives.
         LOGGER.debug("Network shutdown barrier processed: sequence=%s", event.sequence)
+
+    def _admit_heartbeat_tick(self) -> None:
+        """Post at most one tick to the same FIFO as incoming commands."""
+        if self._heartbeat_tick_pending.is_set() or self.network.server.manager.count == 0:
+            return
+        now_ns = self._clock_ns()
+        if now_ns < self._next_heartbeat_tick_ns:
+            return
+        self._next_heartbeat_tick_ns = now_ns + HEARTBEAT_TICK_NS
+        draft = EventDraft(
+            event_type=EventType.TIMER, connection_id=None,
+            payload=TimerPayload("heartbeat", HEARTBEAT_TIMER, "server", 0, now_ns),
+        )
+        self._heartbeat_tick_pending.set()
+        if not self._admission.admit(draft).accepted:
+            self._heartbeat_tick_pending.clear()
+
+    def _on_timer(self, event: ApplicationEvent) -> None:
+        if event.payload.timer_kind != HEARTBEAT_TIMER:
+            self._unexpected_event(event)
+        try:
+            now_ns = event.received_at_ns
+            for connection_id, heartbeat in tuple(self._heartbeats.items()):
+                if now_ns >= heartbeat.expires_at_ns:
+                    LOGGER.info("Heartbeat timeout: id=%s", connection_id)
+                    self._close(connection_id, "Heartbeat timeout")
+                elif now_ns >= heartbeat.next_ping_ns:
+                    ping_id = uuid4().hex
+                    heartbeat.next_ping_ns = self._clock_ns() + self._ping_interval_ns
+                    report = self._publisher.publish_unicast(
+                        connection_id, ServerMessage.PING, {"ping_id": ping_id},
+                    )
+                    if report.queued_count:
+                        self._sessions.set_pending_ping(connection_id, ping_id)
+        finally:
+            self._heartbeat_tick_pending.clear()
 
     @staticmethod
     def _unexpected_event(event: ApplicationEvent) -> None:
@@ -424,6 +498,8 @@ class ServerRuntime:
                     LOGGER.error("Network service stopped unexpectedly")
                     self.request_shutdown()
                     break
+                if self._config.sessions_enabled:
+                    self._admit_heartbeat_tick()
                 self._shutdown_requested.wait(POLL_INTERVAL)
         except KeyboardInterrupt:
             LOGGER.info("Shutdown requested by user")

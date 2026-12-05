@@ -76,6 +76,13 @@ class SessionRegistry:
         self._connections[connection_id] = _ConnectionEntry(snapshot)
         return snapshot
 
+    def set_pending_ping(self, connection_id: str, ping_id: str | None) -> None:
+        """Update the expected PONG while preserving the connection's session."""
+        self._assert_owner()
+        entry = self._connections[connection_id]
+        snapshot = replace(entry.authorization, pending_ping_id=ping_id)
+        self._connections[connection_id] = replace(entry, authorization=snapshot)
+
     def open_session(
         self, connection_id: str, *, role: Role, player_id: int | None = None,
         nickname: str | None = None,

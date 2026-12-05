@@ -17,9 +17,12 @@ import logging
 import socket
 import threading
 
+from collections.abc import Callable
 from queue import Empty, Full, Queue
 from typing import Final
 
+from common.commands import ServerMessage
+from common.error_codes import ErrorCode
 from common.protocol import (
     DecodedMessage,
     FrameBuffer,
@@ -27,6 +30,7 @@ from common.protocol import (
 )
 
 from common.protocol import decode_message
+from common.validators import is_identifier
 
 from client.network.network_client import (
     NetworkClient,
@@ -68,6 +72,8 @@ class ClientReceiveWorker(threading.Thread):
         queue_capacity: int = (
             DEFAULT_INCOMING_QUEUE_CAPACITY
         ),
+        *,
+        on_ping: Callable[[str], None] | None = None,
     ) -> None:
 
         if (
@@ -92,6 +98,7 @@ class ClientReceiveWorker(threading.Thread):
         )
 
         self.client = client
+        self._on_ping = on_ping
 
         self._queue: Queue[DecodedMessage] = Queue(
             maxsize=queue_capacity
@@ -177,6 +184,13 @@ class ClientReceiveWorker(threading.Thread):
             frame,
             from_client=False,
         )
+
+        if message.command is ServerMessage.PING and self._on_ping is not None:
+            ping_id = message.payload.get("ping_id")
+            if message.payload.keys() != {"ping_id"} or not is_identifier(ping_id):
+                raise ProtocolError(ErrorCode.INVALID_MESSAGE, "Invalid PING payload.")
+            self._on_ping(ping_id)
+            return
 
         try:
 

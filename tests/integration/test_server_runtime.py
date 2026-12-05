@@ -10,6 +10,7 @@ from queue import Queue
 from unittest.mock import patch
 from uuid import uuid4
 
+from client.network.client_session import ClientSession
 from common.commands import ClientCommand, ServerMessage
 from common.constants import PROTOCOL_VERSION
 from common.error_codes import ErrorCode
@@ -19,8 +20,22 @@ from server.business.auth.passwords import derive_password, verify_password
 from server.runtime import ServerRuntime
 
 
+class HeartbeatClock:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._now_ns = 0
+
+    def __call__(self):
+        with self._lock:
+            return self._now_ns
+
+    def advance(self, seconds):
+        with self._lock:
+            self._now_ns += seconds * 1_000_000_000
+
+
 class TestServerRuntime(unittest.TestCase):
-    def start_runtime(self, *, enable_guest=False, account_db=None):
+    def start_runtime(self, *, enable_guest=False, account_db=None, **runtime_options):
         runtimes = Queue(maxsize=1)
         results = Queue(maxsize=1)
 
@@ -30,10 +45,10 @@ class TestServerRuntime(unittest.TestCase):
                 postgres_accounts=account_db is not None,
             )
             if account_db is None:
-                runtime = ServerRuntime(config)
+                runtime = ServerRuntime(config, **runtime_options)
             else:
                 with patch.dict(os.environ, {"LTM15_POSTGRES_DSN": account_db}):
-                    runtime = ServerRuntime(config)
+                    runtime = ServerRuntime(config, **runtime_options)
             runtimes.put(runtime)
             results.put((runtime.run(), runtime.lifecycle.report))
 
@@ -111,12 +126,22 @@ class TestServerRuntime(unittest.TestCase):
         return self.read_reply(reader, command, request_id)
 
     def read_reply(self, reader, command, request_id):
-        frame = reader.readline()
-        self.assertTrue(frame.endswith(b"\n"))
-        result = decode_message(frame[:-1], from_client=False)
+        result = self.read_message(reader)
         self.assertEqual(result.payload["req_id"], request_id)
         self.assertEqual(result.payload["cmd"], command.value)
         return result
+
+    def read_message(self, reader):
+        frame = reader.readline()
+        self.assertTrue(frame.endswith(b"\n"))
+        return decode_message(frame[:-1], from_client=False)
+
+    def read_ping(self, reader):
+        result = self.read_message(reader)
+        self.assertIs(result.command, ServerMessage.PING)
+        self.assertEqual(set(result.payload), {"ping_id"})
+        self.assertTrue(result.payload["ping_id"])
+        return result.payload["ping_id"]
 
     def assert_error(self, response, code):
         self.assertIs(response.command, ServerMessage.ERR)
@@ -232,6 +257,91 @@ class TestServerRuntime(unittest.TestCase):
             self.assertIs(self.read_reply(reader, ClientCommand.HELLO, "hello").command, ServerMessage.OK)
             self.assertIs(self.read_reply(reader, ClientCommand.QUIT, "quit").command, ServerMessage.OK)
             self.assertEqual(reader.read(1), b"")
+
+    def test_heartbeat_starts_after_hello_and_expires_a_silent_guest(self):
+        clock = HeartbeatClock()
+        runtime, _ = self.start_runtime(enable_guest=True, clock_ns=clock)
+        address = runtime.network.server.bound_address
+        with socket.create_connection(address, timeout=5) as peer:
+            clock.advance(30)
+            peer.settimeout(0.15)
+            with self.assertRaises(TimeoutError):
+                peer.recv(1)
+            peer.settimeout(5)
+            with peer.makefile("rb") as reader:
+                self.negotiate(peer, reader)
+                original = self.exchange(peer, reader, ClientCommand.GUEST, "guest", nickname="Ánh")
+                self.assertIs(original.command, ServerMessage.OK)
+                clock.advance(10)
+                first_ping = self.read_ping(reader)
+                peer.sendall(encode_message(ClientCommand.PONG, {"ping_id": first_ping + "wrong"}))
+                clock.advance(10)
+                self.assertNotEqual(self.read_ping(reader), first_ping)
+                clock.advance(10)
+                self.assertEqual(reader.read(1), b"")
+
+        with (
+            socket.create_connection(address, timeout=5) as peer,
+            peer.makefile("rb") as reader,
+        ):
+            self.negotiate(peer, reader)
+            replacement = self.exchange(peer, reader, ClientCommand.GUEST, "guest", nickname="Ánh")
+            self.assertIs(replacement.command, ServerMessage.OK)
+            self.assertNotEqual(replacement.payload["data"]["session_id"],
+                                original.payload["data"]["session_id"])
+
+    def test_valid_pong_survives_logout_and_cannot_refresh_twice(self):
+        clock = HeartbeatClock()
+        runtime, _ = self.start_runtime(enable_guest=True, clock_ns=clock)
+        with (
+            socket.create_connection(runtime.network.server.bound_address, timeout=5) as peer,
+            peer.makefile("rb") as reader,
+        ):
+            self.negotiate(peer, reader)
+            guest = self.exchange(peer, reader, ClientCommand.GUEST, "guest", nickname="Ánh")
+            self.assertIs(guest.command, ServerMessage.OK)
+            clock.advance(10)
+            first_ping = self.read_ping(reader)
+            logout = self.exchange(peer, reader, ClientCommand.LOGOUT, "logout")
+            self.assertIs(logout.command, ServerMessage.OK)
+            peer.sendall(encode_message(ClientCommand.PONG, {"ping_id": first_ping}))
+            guest = self.exchange(peer, reader, ClientCommand.GUEST, "guest-again", nickname="Ánh")
+            self.assertIs(guest.command, ServerMessage.OK)
+            clock.advance(5)
+            peer.sendall(encode_message(ClientCommand.PONG, {"ping_id": first_ping}))
+            logout = self.exchange(peer, reader, ClientCommand.LOGOUT, "logout-again")
+            self.assertIs(logout.command, ServerMessage.OK)
+            clock.advance(5)
+            second_ping = self.read_ping(reader)
+            clock.advance(10)
+            self.assertNotEqual(self.read_ping(reader), second_ping)
+            clock.advance(10)
+            self.assertEqual(reader.read(1), b"")
+
+    def test_client_session_answers_ping_without_application_polling(self):
+        clock = HeartbeatClock()
+        pongs = Queue()
+        original_pong = ServerRuntime._pong
+
+        def record_pong(runtime, context):
+            result = original_pong(runtime, context)
+            pongs.put(context.payload.body["ping_id"])
+            return result
+
+        with patch.object(ServerRuntime, "_pong", record_pong):
+            runtime, _ = self.start_runtime(enable_guest=True, clock_ns=clock)
+            session = ClientSession(*runtime.network.server.bound_address)
+            self.addCleanup(session.close)
+            self.assertTrue(session.connect().succeeded)
+            ids = set()
+            for _ in range(4):
+                clock.advance(10)
+                ping_id = pongs.get(timeout=5)
+                self.assertNotIn(ping_id, ids)
+                ids.add(ping_id)
+            self.assertTrue(session.is_ready)
+            self.assertEqual(session.pending_count, 0)
+            self.assertEqual(session.poll().items, ())
 
     def test_guest_nickname_is_unique_until_disconnect(self):
         runtime, _ = self.start_runtime(enable_guest=True)

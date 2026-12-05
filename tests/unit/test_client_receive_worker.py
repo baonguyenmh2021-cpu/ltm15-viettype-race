@@ -84,6 +84,8 @@ class TestClientReceiveWorker(
     def create_worker(
         self,
         capacity=10,
+        *,
+        on_ping=None,
     ):
 
         client = Mock(
@@ -119,6 +121,7 @@ class TestClientReceiveWorker(
         worker = ClientReceiveWorker(
             client,
             queue_capacity=capacity,
+            on_ping=on_ping,
         )
 
         def cleanup():
@@ -137,6 +140,19 @@ class TestClientReceiveWorker(
         self.addCleanup(cleanup)
 
         return worker, client, sock
+
+    def test_invalid_ping_is_not_forwarded_to_the_heartbeat_handler(self):
+        on_ping = Mock()
+        worker, client, sock = self.create_worker(on_ping=on_ping)
+        sock.recv.side_effect = [
+            ping_frame() + encode_message(ServerMessage.PING, {"ping_id": "bad id"}),
+            b"",
+        ]
+        self.run_worker(worker)
+        on_ping.assert_called_once_with("ping-1")
+        self.assertIsInstance(worker.failure, ProtocolError)
+        self.assertIsNone(worker.read_nowait())
+        self.assertTrue(client.is_closed)
 
     def run_worker(self, worker):
 

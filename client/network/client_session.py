@@ -254,7 +254,8 @@ class ClientSession:
             )
 
             self._receiver = ClientReceiveWorker(
-                self._transport
+                self._transport,
+                on_ping=self._reply_to_ping,
             )
 
             # Start the reader before sending HELLO.
@@ -537,6 +538,15 @@ class ClientSession:
     # ==============================================
     # 9. SEND ONE-WAY COMMAND
     # ==============================================
+
+    def _reply_to_ping(self, ping_id: str) -> None:
+        """Enqueue PONG from the receive worker without involving poll()."""
+        sender = self._sender
+        if sender is None:
+            raise RuntimeError("Send worker not initialized.")
+        result = sender.submit(encode_message(ClientCommand.PONG, {"ping_id": ping_id}))
+        if result is not SubmitResult.ACCEPTED:
+            raise RequestSubmissionError(result)
 
     def send_one_way(
         self,
