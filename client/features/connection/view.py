@@ -6,24 +6,16 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from tkinter import font, ttk
 
+from client.features.auth.controller import AuthController
+from client.features.auth.view import AuthView
 from client.features.connection.controller import ConnectionController, ConnectionInfo
 from client.network.client_session import HandshakeError
 from client.network.udp_discovery import DiscoveredServer
+from client.ui.theme import BACKGROUND, BLUE, BLUE_HOVER, BLUE_LIGHT, BORDER, ERROR, HERO, MUTED, SUCCESS, SURFACE, TEXT
 from common.constants import PROTOCOL_VERSION
 
 
 LOGGER = logging.getLogger(__name__)
-BACKGROUND = "#F5F7FA"
-SURFACE = "#FFFFFF"
-BORDER = "#DCE3EC"
-TEXT = "#172033"
-MUTED = "#64748B"
-BLUE = "#2563EB"
-BLUE_HOVER = "#1D4ED8"
-BLUE_LIGHT = "#DBEAFE"
-HERO = "#E8EFFC"
-SUCCESS = "#15803D"
-ERROR = "#DC2626"
 
 
 class ConnectionView:
@@ -31,6 +23,7 @@ class ConnectionView:
         self.root = root
         self.controller = controller
         self._result: ConnectionInfo | None = None
+        self._auth_view: AuthView | None = None
         self._servers: dict[str, DiscoveredServer] = {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="connection-ui")
         self._task: Future[object] | None = None
@@ -52,7 +45,6 @@ class ConnectionView:
         self.port = tk.StringVar(root, value=str(default_port))
         self.discovery_status = tk.StringVar(root, value="Chưa tìm máy chủ.")
         self.status = tk.StringVar(root, value="Chưa kết nối")
-        self.connection_detail = tk.StringVar(root)
         self._build_header()
         self._build_content()
         self._build_footer()
@@ -114,10 +106,10 @@ class ConnectionView:
         body.columnconfigure(1, weight=5, uniform="card")
         body.rowconfigure(0, weight=1)
         self._build_hero(body)
-        panel = tk.Frame(body, bg=SURFACE, highlightbackground=BORDER, highlightcolor=BORDER,
-                         highlightthickness=1)
-        panel.grid(row=0, column=1, sticky="nsew")
-        form = tk.Frame(panel, bg=SURFACE)
+        self._panel = tk.Frame(body, bg=SURFACE, highlightbackground=BORDER, highlightcolor=BORDER,
+                               highlightthickness=1)
+        self._panel.grid(row=0, column=1, sticky="nsew")
+        form = self._connection_form = tk.Frame(self._panel, bg=SURFACE)
         form.pack(fill="both", expand=True, padx=24, pady=20)
         self._label(form, "Kết nối máy chủ", size=22, bold=True).pack(fill="x")
         self._label(form, "Tìm trong mạng LAN hoặc nhập địa chỉ trực tiếp.", color=MUTED).pack(
@@ -209,8 +201,6 @@ class ConnectionView:
         self.connect_button = ttk.Button(parent, text="Kết nối", style="Connect.TButton",
                                          command=self._toggle_connection)
         self.connect_button.pack(anchor="w", pady=(12, 0))
-        self._label(parent, textvariable=self.connection_detail, size=10, color=MUTED,
-                    wraplength=350).pack(fill="x", pady=(8, 0))
 
     def _build_footer(self) -> None:
         footer = tk.Frame(self.root, bg=SURFACE, height=34)
@@ -235,6 +225,8 @@ class ConnectionView:
         self.select_button.configure(state="normal" if selected else "disabled")
         self.connect_button.configure(state="disabled" if busy else "normal",
                                       text="Ngắt kết nối" if self._result else "Kết nối")
+        if self._auth_view is not None:
+            self._auth_view.set_busy(busy)
 
     def _submit[T](self, action: Callable[[], T], on_success: Callable[[T], None], *,
                    on_error: Callable[[Exception], None] | None = None) -> None:
@@ -292,17 +284,31 @@ class ConnectionView:
             return
         host, port = self.host.get(), self.port.get()
         self._set_status(f"Đang kết nối đến {host.strip()}:{port.strip()}…")
-        self.connection_detail.set("")
         self._submit(lambda: self.controller.connect(host, port), self._show_connected)
 
     def _show_connected(self, info: ConnectionInfo) -> None:
+        session = self.controller.session
+        if session is None or not session.is_ready:
+            self._disconnect("Kết nối với máy chủ đã bị ngắt.", ERROR)
+            return
         self._result = info
-        self.connection_detail.set(f"{info.server_name}  ·  VTRP {info.protocol_version}")
         self._set_status(f"Đã kết nối  ·  {info.host}:{info.port}", SUCCESS)
+        self._auth_view = AuthView(
+            self._panel, AuthController(session), font_family=self._family, submit=self._submit,
+            on_leave=self._leave_auth,
+        )
+        self._connection_form.pack_forget()
+        self._auth_view.pack(fill="both", expand=True, padx=24, pady=20)
+
+    def _leave_auth(self, message: str, failure: bool) -> None:
+        self._disconnect(message, ERROR if failure else MUTED)
 
     def _disconnect(self, message: str, color: str = MUTED) -> None:
         self._result = None
-        self.connection_detail.set("")
+        if self._auth_view is not None:
+            self._auth_view.destroy()
+            self._auth_view = None
+            self._connection_form.pack(fill="both", expand=True, padx=24, pady=20)
         self._set_status("Đang ngắt kết nối…" if color == MUTED else message, color)
         self._submit(self.controller.disconnect, lambda _: self._set_status(message, color))
 

@@ -10,9 +10,13 @@ from queue import Queue
 from unittest.mock import patch
 from uuid import uuid4
 
+from client.features.auth.controller import AuthController, AuthError
+from client.features.connection.controller import ConnectionController
 from client.network.client_session import ClientSession
+from client.network.udp_discovery import UDPDiscoveryClient
 from common.commands import ClientCommand, ServerMessage
 from common.constants import PROTOCOL_VERSION
+from common.enums import Role
 from common.error_codes import ErrorCode
 from common.protocol import decode_message, encode_message
 from server.config import ServerConfig
@@ -406,6 +410,66 @@ class TestServerRuntime(unittest.TestCase):
             peer, reader, ClientCommand.HELLO, "hello", version=PROTOCOL_VERSION,
         )
         self.assertIs(response.command, ServerMessage.OK)
+
+    def open_auth_controller(self, runtime):
+        connection = ConnectionController(UDPDiscoveryClient(8012))
+        host, port = runtime.network.server.bound_address
+        self.addCleanup(connection.disconnect)
+        connection.connect(host, str(port))
+        return connection, AuthController(connection.session)
+
+    def test_desktop_guest_logout_releases_nickname_and_preserves_tcp(self):
+        runtime, _ = self.start_runtime(enable_guest=True)
+        connection, auth = self.open_auth_controller(runtime)
+        _, other_auth = self.open_auth_controller(runtime)
+        original = auth.enter_guest("Khách thử")
+        self.assertEqual((original.display_name, original.role), ("Khách thử", Role.GUEST))
+        self.assertIsNone(original.player_id)
+        with self.assertRaisesRegex(AuthError, "VTRP 105"):
+            other_auth.enter_guest("Khách thử")
+        auth.logout()
+        self.assertTrue(connection.is_connected)
+        next_guest = other_auth.enter_guest("Khách thử")
+        self.assertNotEqual(original.session_id, next_guest.session_id)
+
+    def test_desktop_registration_login_and_errors_on_the_same_session(self):
+        runtime, _ = self.start_runtime(account_db=self.account_db())
+        connection, auth = self.open_auth_controller(runtime)
+        password = " Mật khẩu demo ! "
+        player_id = auth.register("ui_player", "Người chơi UI", password)
+        with self.assertRaisesRegex(AuthError, "VTRP 104"):
+            auth.register("ui_player", "Người chơi UI", password)
+        with self.assertRaisesRegex(AuthError, "VTRP 103"):
+            auth.login("ui_player", password.strip())
+        identity = auth.login("ui_player", password)
+        self.assertEqual((identity.player_id, identity.display_name, identity.role),
+                         (player_id, "Người chơi UI", Role.PLAYER))
+        auth.logout()
+        self.assertTrue(connection.is_connected)
+        self.assertNotEqual(auth.login("ui_player", password).session_id, identity.session_id)
+
+    def test_desktop_auth_timeout_closes_connection_to_avoid_late_session_changes(self):
+        runtime, _ = self.start_runtime(account_db=self.account_db())
+        connection, auth = self.open_auth_controller(runtime)
+        entered, release = threading.Event(), threading.Event()
+
+        def wait_for_release(_):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("Test did not release account lookup.")
+            return None
+
+        with (
+            patch.object(runtime._accounts, "find_credentials", side_effect=wait_for_release),
+            patch("client.features.auth.controller.AUTH_TIMEOUT_SECONDS", 0.25),
+        ):
+            try:
+                with self.assertRaisesRegex(ConnectionError, "chưa phản hồi"):
+                    auth.login("ui_player", "Mật khẩu demo !")
+                self.assertTrue(entered.is_set())
+                self.assertFalse(connection.is_connected)
+            finally:
+                release.set()
 
     def test_register_stores_only_derived_password_and_keeps_connection(self):
         database = self.account_db()
