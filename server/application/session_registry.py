@@ -1,0 +1,131 @@
+"""Coordinator-owned registry for VTRP connections and active sessions."""
+
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from uuid import uuid4
+
+from common.enums import ActivityState, ConnectionState, Role
+from common.error_codes import ErrorCode
+from server.application.authorization import AuthorizationSnapshot
+from server.application.command_dispatcher import CommandRejected, DispatchContractError
+
+
+@dataclass(frozen=True, slots=True)
+class _ConnectionEntry:
+    authorization: AuthorizationSnapshot
+    player_id: int | None = None
+
+
+class SessionRegistry:
+    """Maintain connection and session identity on the coordinator thread.
+
+    The caller validates the HELLO version and verifies account credentials
+    before asking the registry to change state. Account IDs and roles must
+    come from trusted server code. Session IDs identify active sessions.
+    """
+
+    def __init__(self, *, assert_owner: Callable[[], None]) -> None:
+        if not callable(assert_owner):
+            raise TypeError("Session registry requires a coordinator owner guard.")
+        self._assert_owner = assert_owner
+        self._connections: dict[str, _ConnectionEntry] = {}
+        self._by_session: dict[str, str] = {}
+        self._active_players: set[int] = set()
+
+    def lookup_connection(self, connection_id: str) -> AuthorizationSnapshot | None:
+        """Return the snapshot used to check command eligibility."""
+        self._assert_owner()
+        entry = self._connections.get(connection_id)
+        return entry.authorization if entry is not None else None
+
+    def lookup_session(self, session_id: str) -> AuthorizationSnapshot | None:
+        """Return the snapshot for an active session."""
+        self._assert_owner()
+        connection_id = self._by_session.get(session_id)
+        if connection_id is None:
+            return None
+        return self._connections[connection_id].authorization
+
+    def connected(self, connection_id: str) -> AuthorizationSnapshot:
+        """Record a TCP connection before it processes HELLO."""
+        self._assert_owner()
+        if connection_id in self._connections:
+            raise DispatchContractError("Connection is already registered.")
+        snapshot = AuthorizationSnapshot(connection_id, ConnectionState.NEGOTIATING)
+        self._connections[connection_id] = _ConnectionEntry(snapshot)
+        return snapshot
+
+    def _require(self, connection_id: str, state: ConnectionState) -> _ConnectionEntry:
+        entry = self._connections.get(connection_id)
+        if entry is None or entry.authorization.connection_state is not state:
+            raise CommandRejected(ErrorCode.INVALID_STATE)
+        return entry
+
+    def complete_hello(self, connection_id: str) -> AuthorizationSnapshot:
+        """Record a successful version negotiation."""
+        self._assert_owner()
+        entry = self._require(connection_id, ConnectionState.NEGOTIATING)
+        snapshot = replace(entry.authorization, connection_state=ConnectionState.CONNECTED)
+        self._connections[connection_id] = _ConnectionEntry(snapshot)
+        return snapshot
+
+    def open_session(
+        self, connection_id: str, *, role: Role, player_id: int | None = None,
+    ) -> AuthorizationSnapshot:
+        """Attach a Guest or verified account to a negotiated connection."""
+        self._assert_owner()
+        entry = self._require(connection_id, ConnectionState.CONNECTED)
+        if type(role) is not Role:
+            raise ValueError("Expected a server-derived Role.")
+        if role is Role.GUEST:
+            if player_id is not None:
+                raise ValueError("Guest sessions cannot carry a player ID.")
+        elif type(player_id) is not int or player_id < 1:
+            raise ValueError("Account sessions require a positive player ID.")
+
+        if player_id is not None and player_id in self._active_players:
+            raise CommandRejected(ErrorCode.ALREADY_LOGGED_IN)
+
+        session_id = uuid4().hex
+        if session_id in self._by_session:
+            raise RuntimeError("Generated session ID is already active.")
+        snapshot = replace(
+            entry.authorization,
+            connection_state=ConnectionState.AUTHENTICATED,
+            session_id=session_id,
+            role=role,
+            activity=ActivityState.ADMIN_DASHBOARD if role is Role.ADMIN else ActivityState.LOBBY,
+        )
+        self._connections[connection_id] = _ConnectionEntry(snapshot, player_id)
+        self._by_session[session_id] = connection_id
+        if player_id is not None:
+            self._active_players.add(player_id)
+        return snapshot
+
+    def _release_session(self, entry: _ConnectionEntry) -> None:
+        session_id = entry.authorization.session_id
+        if session_id is not None:
+            del self._by_session[session_id]
+        if entry.player_id is not None:
+            self._active_players.remove(entry.player_id)
+
+    def logout(self, connection_id: str) -> AuthorizationSnapshot:
+        """Release the active session and keep the negotiated connection."""
+        self._assert_owner()
+        entry = self._require(connection_id, ConnectionState.AUTHENTICATED)
+        snapshot = AuthorizationSnapshot(
+            connection_id, ConnectionState.CONNECTED,
+            pending_ping_id=entry.authorization.pending_ping_id,
+        )
+        self._release_session(entry)
+        self._connections[connection_id] = _ConnectionEntry(snapshot)
+        return snapshot
+
+    def disconnected(self, connection_id: str) -> AuthorizationSnapshot | None:
+        """Remove a connection once and return its last snapshot for cleanup."""
+        self._assert_owner()
+        entry = self._connections.pop(connection_id, None)
+        if entry is None:
+            return None
+        self._release_session(entry)
+        return entry.authorization
