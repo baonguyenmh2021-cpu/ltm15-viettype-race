@@ -11,6 +11,7 @@ import socket
 import threading
 import time
 
+from collections.abc import Callable
 from typing import Final
 
 from common.constants import (
@@ -49,12 +50,17 @@ class TCPServer:
         config: ServerConfig,
         on_message: MessageHandler,
         on_error: ErrorHandler,
+        *,
+        on_connected: Callable[[Connection], bool] | None = None,
+        on_disconnected: Callable[[Connection], None] | None = None,
     ) -> None:
 
         self.config = config
 
         self.on_message = on_message
         self.on_error = on_error
+        self._on_connected = on_connected
+        self._on_disconnected = on_disconnected
 
         self.manager = ConnectionManager(
             max_clients=config.max_clients
@@ -225,6 +231,12 @@ class TCPServer:
                 self.on_error,
             )
 
+            # Publish admission before either I/O worker can observe traffic.
+            if self._on_connected is not None and not self._on_connected(connection):
+                connection.close("Application admission rejected")
+                self.manager.remove(connection.connection_id)
+                return
+
             self._workers[
                 connection.connection_id
             ] = (
@@ -288,6 +300,9 @@ class TCPServer:
             self.manager.remove(connection_id)
 
             del self._workers[connection_id]
+
+            if self._on_disconnected is not None:
+                self._on_disconnected(connection)
 
             removed += 1
 

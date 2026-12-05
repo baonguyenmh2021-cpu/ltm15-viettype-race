@@ -1,0 +1,92 @@
+"""Translate TCP connection callbacks into ordered application events."""
+
+import logging
+from threading import Event
+
+from common.protocol import DecodedMessage, ProtocolError
+from common.validators import ValidationError
+from server.application.event_admission import AdmissionStatus, EventAdmission
+from server.application.events import (
+    ConnectedPayload, DisconnectPayload, EventDraft, EventType,
+)
+from server.config import ServerConfig
+from server.network.connection import Connection
+from server.network.tcp_server import TCPServer
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+class NetworkAdapter:
+    """Own TCP ingestion. The supervisor owns the listener thread and its join.
+
+    Keep admission open until the listener returns and cleanup events are posted.
+    Control admission failure stops TCP and is reported by serve_forever().
+    """
+
+    def __init__(self, config: ServerConfig, admission: EventAdmission) -> None:
+        self.admission = admission
+        self.server = TCPServer(
+            config,
+            self._command,
+            self._violation,
+            on_connected=self._connect,
+            on_disconnected=self._disconnect,
+        )
+        self._control_failed = Event()
+
+    def serve_forever(self) -> None:
+        self.server.serve_forever()
+        if self._control_failed.is_set():
+            raise RuntimeError("TCP application control event was rejected")
+
+    def stop(self) -> None:
+        self.server.stop()
+
+    def disconnect(self, connection_id: str, reason: str) -> None:
+        connection = self.server.manager.get(connection_id)
+        if connection is not None:
+            connection.close(reason)
+
+    def _admit(self, event: EventDraft) -> AdmissionStatus:
+        status = self.admission.admit(event).status
+        if status is not AdmissionStatus.ACCEPTED and event.is_control:
+            # TCPServer joins receive workers before returning, so failures
+            # recorded on any producer thread are visible to the supervisor.
+            self._control_failed.set()
+            LOGGER.error("TCP control admission rejected: type=%s status=%s",
+                         event.event_type.value, status.value)
+            self.admission.stop_normal()
+            self.stop()
+        return status
+
+    def _connect(self, connection: Connection) -> bool:
+        if self.server.is_stopping:
+            return False
+        host, port = connection.address
+        return self._admit(EventDraft(
+            event_type=EventType.CONNECTED,
+            connection_id=connection.connection_id,
+            payload=ConnectedPayload(host, port),
+        )) is AdmissionStatus.ACCEPTED
+
+    def _command(self, connection: Connection, message: DecodedMessage) -> None:
+        if self.server.is_stopping or connection.is_closed:
+            return
+        status = self._admit(EventDraft.from_command(connection.connection_id, message))
+        if status is not AdmissionStatus.ACCEPTED:
+            connection.close(f"Command admission rejected: {status.value}")
+
+    def _violation(self, connection: Connection, error: ProtocolError | ValidationError) -> None:
+        if self.server.is_stopping or connection.is_closed:
+            return
+        status = self._admit(EventDraft.from_protocol_error(connection.connection_id, error))
+        if status is not AdmissionStatus.ACCEPTED:
+            connection.close("Protocol event admission rejected")
+
+    def _disconnect(self, connection: Connection) -> None:
+        self._admit(EventDraft(
+            event_type=EventType.DISCONNECT,
+            connection_id=connection.connection_id,
+            payload=DisconnectPayload(connection.close_reason or "Connection closed"),
+        ))
