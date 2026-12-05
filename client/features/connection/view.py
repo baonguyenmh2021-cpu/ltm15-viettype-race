@@ -6,9 +6,11 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from tkinter import font, ttk
 
-from client.features.auth.controller import AuthController
+from client.features.auth.controller import AuthController, AuthIdentity
 from client.features.auth.view import AuthView
 from client.features.connection.controller import ConnectionController, ConnectionInfo
+from client.features.lobby.controller import LobbyController
+from client.features.lobby.view import LobbyView
 from client.network.client_session import HandshakeError
 from client.network.udp_discovery import DiscoveredServer
 from client.ui.theme import BACKGROUND, BLUE, BLUE_HOVER, BLUE_LIGHT, BORDER, ERROR, HERO, MUTED, SUCCESS, SURFACE, TEXT
@@ -24,6 +26,7 @@ class ConnectionView:
         self.controller = controller
         self._result: ConnectionInfo | None = None
         self._auth_view: AuthView | None = None
+        self._lobby_view: LobbyView | None = None
         self._servers: dict[str, DiscoveredServer] = {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="connection-ui")
         self._task: Future[object] | None = None
@@ -100,7 +103,7 @@ class ConnectionView:
         self._label(header, "Race", size=16, bold=True, color=BLUE).pack(side="left", padx=5)
 
     def _build_content(self) -> None:
-        body = tk.Frame(self.root, bg=BACKGROUND)
+        body = self._connection_body = tk.Frame(self.root, bg=BACKGROUND)
         body.grid(row=1, column=0, sticky="nsew", padx=44, pady=22)
         body.columnconfigure(0, weight=4, uniform="card")
         body.columnconfigure(1, weight=5, uniform="card")
@@ -227,6 +230,8 @@ class ConnectionView:
                                       text="Ngắt kết nối" if self._result else "Kết nối")
         if self._auth_view is not None:
             self._auth_view.set_busy(busy)
+        if self._lobby_view is not None:
+            self._lobby_view.set_busy(busy)
 
     def _submit[T](self, action: Callable[[], T], on_success: Callable[[T], None], *,
                    on_error: Callable[[Exception], None] | None = None) -> None:
@@ -295,16 +300,42 @@ class ConnectionView:
         self._set_status(f"Đã kết nối  ·  {info.host}:{info.port}", SUCCESS)
         self._auth_view = AuthView(
             self._panel, AuthController(session), font_family=self._family, submit=self._submit,
-            on_leave=self._leave_auth,
+            on_leave=self._leave_auth, on_authenticated=self._show_lobby,
         )
         self._connection_form.pack_forget()
         self._auth_view.pack(fill="both", expand=True, padx=24, pady=20)
+
+    def _show_lobby(self, identity: AuthIdentity) -> None:
+        session = self.controller.session
+        if session is None or not session.is_ready:
+            self._disconnect("Kết nối với máy chủ đã bị ngắt.", ERROR)
+            return
+        self._lobby_view = LobbyView(
+            self.root, LobbyController(session), display_name=identity.display_name,
+            font_family=self._family, submit=self._submit, logout=self._auth_view.controller.logout,
+            on_login_screen=self._show_login_again, on_leave=self._leave_auth,
+        )
+        self._connection_body.grid_remove()
+        self._lobby_view.grid(row=1, column=0, sticky="nsew", padx=44, pady=22)
+        self._lobby_view.search_entry.focus_set()
+        self._lobby_view.refresh()
+
+    def _close_lobby(self) -> None:
+        if self._lobby_view is not None:
+            self._lobby_view.destroy()
+            self._lobby_view = None
+            self._connection_body.grid()
+
+    def _show_login_again(self, message: str) -> None:
+        self._close_lobby()
+        self._auth_view.show_login(message=message)
 
     def _leave_auth(self, message: str, failure: bool) -> None:
         self._disconnect(message, ERROR if failure else MUTED)
 
     def _disconnect(self, message: str, color: str = MUTED) -> None:
         self._result = None
+        self._close_lobby()
         if self._auth_view is not None:
             self._auth_view.destroy()
             self._auth_view = None
