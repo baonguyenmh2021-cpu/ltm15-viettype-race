@@ -233,7 +233,7 @@ def parse_server_args(
     parser.add_argument(
         "--postgres-accounts",
         action="store_true",
-        help="Use PostgreSQL for account registration and Guest name lookup.",
+        help="Use PostgreSQL for account registration, login, and Guest name lookup.",
     )
 
     args = parser.parse_args(argv)

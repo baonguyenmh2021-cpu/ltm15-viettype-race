@@ -25,7 +25,7 @@ from server.application.session_registry import SessionRegistry
 from server.application.worker_pool import (
     BackgroundWorkerPool, JobDraft, JobSubmitStatus, WorkerJob, WorkerJobRejected,
 )
-from server.business.auth.passwords import derive_password
+from server.business.auth.passwords import PASSWORD_ITERATIONS, derive_password, verify_password
 from server.config import ServerConfig
 from server.network.udp_discovery import UDPDiscoveryServer
 from server.repositories.account_repository import (
@@ -50,7 +50,7 @@ def diagnostic_rejection(command: ClientCommand, version: object) -> str | None:
 
 
 @dataclass(frozen=True, slots=True)
-class _PendingNameRequest:
+class _PendingAccountRequest:
     job_id: str
     command: ClientCommand
     request_id: str
@@ -70,7 +70,7 @@ class ServerRuntime:
         self._shutdown_requested = Event()
         self.ready = Event()
         self._accounts = AccountRepository() if config.postgres_accounts else None
-        self._pending_names: dict[str, _PendingNameRequest] = {}
+        self._pending_accounts: dict[str, _PendingAccountRequest] = {}
         self._reserved_names: set[str] = set()
 
         handlers = {
@@ -80,7 +80,7 @@ class ServerRuntime:
             EventType.PROTOCOL_VIOLATION: self._on_violation,
             EventType.SHUTDOWN: self._on_shutdown,
             EventType.TIMER: self._unexpected_event,
-            EventType.WORKER_COMPLETED: self._on_name_completed,
+            EventType.WORKER_COMPLETED: self._on_account_completed,
             EventType.PERSISTENCE_COMPLETED: self._unexpected_event,
         }
         self._coordinator = ApplicationCoordinator(self._admission, handlers)
@@ -89,8 +89,11 @@ class ServerRuntime:
         if self._accounts is not None:
             self._account_worker = BackgroundWorkerPool(
                 self._admission,
-                {ClientCommand.REGISTER.value: self._store_player,
-                 ClientCommand.GUEST.value: self._check_nickname},
+                {
+                    ClientCommand.REGISTER.value: self._store_player,
+                    ClientCommand.GUEST.value: self._check_nickname,
+                    ClientCommand.LOGIN.value: self._verify_login,
+                },
                 assert_owner=self._coordinator.assert_owner_thread,
                 worker_count=1,
             )
@@ -117,6 +120,7 @@ class ServerRuntime:
             routes = {ClientCommand.HELLO: self._hello, ClientCommand.GUEST: self._guest}
             if self._account_worker is not None:
                 routes[ClientCommand.REGISTER] = self._register
+                routes[ClientCommand.LOGIN] = self._login
             authorize = authorization.authorize
         else:
             routes = {ClientCommand.HELLO: lambda _: CommandOutcome.ok(hello_data())}
@@ -146,7 +150,7 @@ class ServerRuntime:
         nickname = context.payload.body["nickname"]
         if self._account_worker is None:
             return self._open_guest(context.connection_id, nickname)
-        return self._submit_name_job(context, nickname, ErrorCode.NICKNAME_EXISTS)
+        return self._submit_account_job(context, nickname, reserve_error=ErrorCode.NICKNAME_EXISTS)
 
     def _open_guest(self, connection_id: str, nickname: str) -> CommandOutcome:
         session = self._sessions.open_session(
@@ -162,20 +166,30 @@ class ServerRuntime:
         username = canonical_name(context.payload.body["username"])
         if not USERNAME.check(username):
             raise CommandRejected(ErrorCode.INVALID_ARGUMENT)
-        return self._submit_name_job(context, username, ErrorCode.USERNAME_EXISTS)
+        return self._submit_account_job(context, username, reserve_error=ErrorCode.USERNAME_EXISTS)
 
-    def _submit_name_job(self, context: CommandContext, name: str,
-                         duplicate_code: ErrorCode) -> CommandOutcome:
+    def _login(self, context: CommandContext) -> CommandOutcome:
+        username = canonical_name(context.payload.body["username"])
+        if not USERNAME.check(username):
+            raise CommandRejected(ErrorCode.INVALID_ARGUMENT)
+        return self._submit_account_job(context, username)
+
+    def _submit_account_job(
+        self, context: CommandContext, name: str, *, reserve_error: ErrorCode | None = None,
+    ) -> CommandOutcome:
         connection_id = context.connection_id
-        if connection_id in self._pending_names:
+        if connection_id in self._pending_accounts:
             raise CommandRejected(ErrorCode.INVALID_STATE)
         key = canonical_name(name)
-        if key in self._reserved_names or self._sessions.guest_name_active(key):
-            raise CommandRejected(duplicate_code)
+        if reserve_error is not None and (
+            key in self._reserved_names or self._sessions.guest_name_active(key)
+        ):
+            raise CommandRejected(reserve_error)
 
         data = {"name": key}
-        if context.command is ClientCommand.REGISTER:
+        if context.command in (ClientCommand.REGISTER, ClientCommand.LOGIN):
             data["password"] = context.payload.body["password"]
+        if context.command is ClientCommand.REGISTER:
             data["display_name"] = context.payload.body["display_name"]
         result = self._account_worker.submit(JobDraft(
             operation=context.command.value, connection_id=connection_id,
@@ -186,10 +200,11 @@ class ServerRuntime:
         if not result.accepted:
             raise DispatchContractError("Account worker rejected a configured job.")
 
-        self._pending_names[connection_id] = _PendingNameRequest(
+        self._pending_accounts[connection_id] = _PendingAccountRequest(
             result.job_id, context.command, context.request_id, name,
         )
-        self._reserved_names.add(key)
+        if reserve_error is not None:
+            self._reserved_names.add(key)
         return CommandOutcome.deferred(result.job_id)
 
     def _store_player(self, job: WorkerJob) -> dict[str, object]:
@@ -218,17 +233,51 @@ class ServerRuntime:
             raise WorkerJobRejected(ErrorCode.NICKNAME_EXISTS)
         return {}
 
-    def _on_name_completed(self, event: ApplicationEvent) -> None:
+    def _verify_login(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            account = self._accounts.find_credentials(fields["name"])
+        except AccountStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+
+        password = fields["password"]
+        if account is None:
+            # Spend the default KDF work even when there is no stored digest.
+            verify_password(password, bytes(32), bytes(16), PASSWORD_ITERATIONS)
+            raise WorkerJobRejected(ErrorCode.INVALID_CREDENTIALS)
+        if not verify_password(password, account.password_hash, account.password_salt,
+                               account.password_iterations):
+            raise WorkerJobRejected(ErrorCode.INVALID_CREDENTIALS)
+        if account.status == "LOCKED":
+            raise WorkerJobRejected(ErrorCode.ACCOUNT_LOCKED)
+        if account.status != "ACTIVE" or account.role not in (Role.PLAYER, Role.ADMIN):
+            raise WorkerJobRejected(ErrorCode.PERSISTENCE_FAILED)
+        return {
+            "player_id": account.player_id,
+            "display_name": account.display_name,
+            "role": account.role,
+        }
+
+    def _open_account_session(
+        self, connection_id: str, identity: dict[str, object],
+    ) -> CommandOutcome:
+        session = self._sessions.open_session(
+            connection_id, role=Role(identity["role"]), player_id=identity["player_id"],
+        )
+        return CommandOutcome.ok({**identity, "session_id": session.session_id})
+
+    def _on_account_completed(self, event: ApplicationEvent) -> None:
         connection_id = event.connection_id
         completion = event.payload
-        pending = self._pending_names.get(connection_id)
+        pending = self._pending_accounts.get(connection_id)
         if (pending is None or pending.job_id != completion.job_id
                 or pending.command.value != completion.operation
                 or completion.session_generation != 0):
             raise DispatchContractError("Account completion does not match its pending request.")
 
-        del self._pending_names[connection_id]
-        self._reserved_names.remove(canonical_name(pending.name))
+        del self._pending_accounts[connection_id]
+        if pending.command in (ClientCommand.REGISTER, ClientCommand.GUEST):
+            self._reserved_names.remove(canonical_name(pending.name))
         snapshot = self._sessions.lookup_connection(connection_id)
         if snapshot is None or snapshot.connection_state is not ConnectionState.CONNECTED:
             return
@@ -239,7 +288,10 @@ class ServerRuntime:
             outcome = CommandOutcome.ok(completion.copy_data())
         else:
             try:
-                outcome = self._open_guest(connection_id, pending.name)
+                if pending.command is ClientCommand.LOGIN:
+                    outcome = self._open_account_session(connection_id, completion.copy_data())
+                else:
+                    outcome = self._open_guest(connection_id, pending.name)
             except CommandRejected as error:
                 outcome = CommandOutcome.err(error.code)
         self._publisher.publish_reply(connection_id, pending.command, pending.request_id, outcome)
@@ -261,7 +313,7 @@ class ServerRuntime:
             return
         command = event.payload.command
         LOGGER.info("Received: id=%s, command=%s", connection_id, command.value)
-        pending = self._pending_names.get(connection_id)
+        pending = self._pending_accounts.get(connection_id)
         if pending is not None and pending.request_id == event.payload.request_id:
             self._close(connection_id, "Duplicate in-flight request ID")
             return

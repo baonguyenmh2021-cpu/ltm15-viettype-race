@@ -53,7 +53,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     LOGGER.info("Protocol version: %s", PROTOCOL_VERSION)
     LOGGER.info("Mode: %s", "Session commands enabled" if config.sessions_enabled else DIAGNOSTIC_MODE)
     if config.postgres_accounts:
-        LOGGER.info("Account registration: PostgreSQL")
+        LOGGER.info("Account registration and login: PostgreSQL")
     LOGGER.info("Host=%s, Port=%d, Max clients=%d",
                 config.host, config.port, config.max_clients)
     if config.udp_port is None:

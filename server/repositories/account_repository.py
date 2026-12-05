@@ -2,6 +2,7 @@
 
 import os
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 
@@ -35,6 +36,17 @@ class AccountStoreUnavailable(RuntimeError):
 
 class AccountConstraintViolation(RuntimeError):
     """An account write violated a database constraint."""
+
+
+@dataclass(frozen=True, slots=True)
+class AccountCredentials:
+    player_id: int
+    display_name: str
+    password_hash: bytes = field(repr=False)
+    password_salt: bytes = field(repr=False)
+    password_iterations: int
+    role: str
+    status: str
 
 
 class AccountRepository:
@@ -89,6 +101,19 @@ class AccountRepository:
                 "SELECT 1 FROM accounts WHERE username = %s", (username,),
             ).fetchone()
         return row is not None
+
+    def find_credentials(self, username: str) -> AccountCredentials | None:
+        """Fetch the stored credentials for a canonical username."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT account_id, display_name, password_hash, password_salt,
+                       password_iterations, role, status
+                FROM accounts WHERE username = %s
+                """,
+                (username,),
+            ).fetchone()
+        return AccountCredentials(*row) if row is not None else None
 
     def create_player(
         self, username: str, display_name: str, password_hash: bytes,

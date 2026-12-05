@@ -15,7 +15,7 @@ from common.constants import PROTOCOL_VERSION
 from common.error_codes import ErrorCode
 from common.protocol import decode_message, encode_message
 from server.config import ServerConfig
-from server.business.auth.passwords import derive_password
+from server.business.auth.passwords import derive_password, verify_password
 from server.runtime import ServerRuntime
 
 
@@ -108,6 +108,9 @@ class TestServerRuntime(unittest.TestCase):
 
     def exchange(self, peer, reader, command, request_id, **payload):
         peer.sendall(encode_message(command, {"req_id": request_id, **payload}))
+        return self.read_reply(reader, command, request_id)
+
+    def read_reply(self, reader, command, request_id):
         frame = reader.readline()
         self.assertTrue(frame.endswith(b"\n"))
         result = decode_message(frame[:-1], from_client=False)
@@ -371,3 +374,189 @@ class TestServerRuntime(unittest.TestCase):
                     peer, reader, ClientCommand.REGISTER, "retry",
                     username="Lan", password="Demo password 789!", display_name="Lan",
                 ), ErrorCode.DATABASE_UNAVAILABLE)
+                self.assert_error(self.exchange(
+                    peer, reader, ClientCommand.LOGIN, "login",
+                    username="Lan", password="Demo password 789!",
+                ), ErrorCode.DATABASE_UNAVAILABLE)
+
+    def register_login_account(self, peer, reader, *, username="Ánh", password=" Demo login 15! "):
+        reply = self.exchange(
+            peer, reader, ClientCommand.REGISTER, "register",
+            username=username, password=password, display_name="Nguyễn Ánh",
+        )
+        self.assertIs(reply.command, ServerMessage.OK)
+        return reply.payload["data"]["player_id"]
+
+    def test_login_requires_postgresql_account_mode(self):
+        runtime, _ = self.start_runtime(enable_guest=True)
+        with (
+            socket.create_connection(runtime.network.server.bound_address, timeout=5) as peer,
+            peer.makefile("rb") as reader,
+        ):
+            self.negotiate(peer, reader)
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.LOGIN, "disabled", username="Anh", password="demo",
+            ), ErrorCode.FEATURE_DISABLED)
+
+    def test_login_after_registration_uses_canonical_name_and_opens_player_session(self):
+        runtime, _ = self.start_runtime(account_db=self.account_db())
+        fields = {"username": " A\u0301NH ", "password": " Demo login 15! "}
+        with (
+            socket.create_connection(runtime.network.server.bound_address, timeout=5) as peer,
+            peer.makefile("rb") as reader,
+        ):
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.LOGIN, "before-hello", **fields,
+            ), ErrorCode.INVALID_STATE)
+            self.negotiate(peer, reader)
+            player_id = self.register_login_account(peer, reader, password=fields["password"])
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.LOGIN, "trimmed",
+                **{**fields, "password": fields["password"].strip()},
+            ), ErrorCode.INVALID_CREDENTIALS)
+            reply = self.exchange(peer, reader, ClientCommand.LOGIN, "login", **fields)
+            self.assertIs(reply.command, ServerMessage.OK)
+            data = reply.payload["data"]
+            self.assertTrue(data["session_id"])
+            self.assertEqual(data, {
+                "player_id": player_id, "session_id": data["session_id"],
+                "display_name": "Nguyễn Ánh", "role": "PLAYER",
+            })
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.LOGIN, "again", **fields,
+            ), ErrorCode.INVALID_STATE)
+
+    def test_login_rejects_bad_credentials_and_locked_accounts_then_accepts_admin(self):
+        database = self.account_db()
+        import psycopg
+
+        runtime, _ = self.start_runtime(account_db=database)
+        password = "Admin demo 15!"
+        salt = b"admin test salt!"
+        iterations = 300_000
+        digest = pbkdf2_hmac("sha256", password.encode(), salt, iterations)
+        with (
+            socket.create_connection(runtime.network.server.bound_address, timeout=5) as peer,
+            peer.makefile("rb") as reader,
+        ):
+            self.negotiate(peer, reader)
+            player_id = self.register_login_account(peer, reader, username="Admin")
+            with psycopg.connect(database) as connection:
+                connection.execute(
+                    """
+                    UPDATE accounts SET role = 'ADMIN', status = 'LOCKED',
+                        password_hash = %s, password_salt = %s, password_iterations = %s
+                    WHERE account_id = %s
+                    """,
+                    (digest, salt, iterations, player_id),
+                )
+            unknown = self.exchange(
+                peer, reader, ClientCommand.LOGIN, "unknown", username="Missing", password=password,
+            )
+            bad_password = self.exchange(
+                peer, reader, ClientCommand.LOGIN, "bad", username="Admin", password="wrong",
+            )
+            self.assert_error(unknown, ErrorCode.INVALID_CREDENTIALS)
+            self.assert_error(bad_password, ErrorCode.INVALID_CREDENTIALS)
+            self.assertEqual(unknown.payload["message"], bad_password.payload["message"])
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.LOGIN, "locked", username="Admin", password=password,
+            ), ErrorCode.ACCOUNT_LOCKED)
+            with psycopg.connect(database) as connection:
+                connection.execute("UPDATE accounts SET status = 'ACTIVE'")
+
+            reply = self.exchange(
+                peer, reader, ClientCommand.LOGIN, "unlocked", username="Admin", password=password,
+            )
+            self.assertIs(reply.command, ServerMessage.OK)
+            self.assertEqual(reply.payload["data"]["player_id"], player_id)
+            self.assertEqual(reply.payload["data"]["role"], "ADMIN")
+
+    def test_competing_logins_open_one_session_and_disconnect_releases_it(self):
+        runtime, _ = self.start_runtime(account_db=self.account_db())
+        address = runtime.network.server.bound_address
+        fields = {"username": "Ánh", "password": " Demo login 15! "}
+        with (
+            socket.create_connection(address, timeout=5) as first,
+            first.makefile("rb") as first_reader,
+            socket.create_connection(address, timeout=5) as second,
+            second.makefile("rb") as second_reader,
+        ):
+            self.negotiate(first, first_reader)
+            self.negotiate(second, second_reader)
+            player_id = self.register_login_account(first, first_reader, **fields)
+            peers = ((first, first_reader), (second, second_reader))
+            for peer, _ in peers:
+                peer.sendall(encode_message(ClientCommand.LOGIN, {"req_id": "compete", **fields}))
+            replies = [self.read_reply(reader, ClientCommand.LOGIN, "compete") for _, reader in peers]
+            self.assertCountEqual([reply.command for reply in replies], [ServerMessage.OK, ServerMessage.ERR])
+            winner = next(i for i, reply in enumerate(replies) if reply.command is ServerMessage.OK)
+            loser = 1 - winner
+            self.assert_error(replies[loser], ErrorCode.ALREADY_LOGGED_IN)
+            original = replies[winner].payload["data"]
+            self.assertEqual(original["player_id"], player_id)
+
+            winner_socket, _ = peers[winner]
+            loser_socket, loser_reader = peers[loser]
+            winner_socket.shutdown(socket.SHUT_RDWR)
+            deadline = time.monotonic() + 5
+            attempt = 0
+            while time.monotonic() < deadline:
+                attempt += 1
+                reply = self.exchange(
+                    loser_socket, loser_reader, ClientCommand.LOGIN, f"retry-{attempt}", **fields,
+                )
+                if reply.command is ServerMessage.OK:
+                    self.assertEqual(reply.payload["data"]["player_id"], player_id)
+                    self.assertNotEqual(reply.payload["data"]["session_id"], original["session_id"])
+                    return
+                self.assert_error(reply, ErrorCode.ALREADY_LOGGED_IN)
+            self.fail("The disconnected account session was not released.")
+
+    def test_login_worker_keeps_tcp_responsive_and_ignores_completion_after_disconnect(self):
+        database = self.account_db()
+        entered, release, disconnected = threading.Event(), threading.Event(), threading.Event()
+        fields = {"username": "Ánh", "password": " Demo login 15! "}
+
+        def gated_verify(*args):
+            entered.set()
+            if not release.wait(10):
+                raise TimeoutError("Login test did not release the worker.")
+            return verify_password(*args)
+
+        with patch("server.runtime.verify_password", side_effect=gated_verify):
+            runtime, _ = self.start_runtime(account_db=database)
+            address = runtime.network.server.bound_address
+            original_disconnect = runtime._sessions.disconnected
+
+            def record_disconnect(connection_id):
+                snapshot = original_disconnect(connection_id)
+                disconnected.set()
+                return snapshot
+
+            try:
+                with patch.object(runtime._sessions, "disconnected", side_effect=record_disconnect):
+                    with (
+                        socket.create_connection(address, timeout=5) as first,
+                        first.makefile("rb") as first_reader,
+                        socket.create_connection(address, timeout=5) as second,
+                        second.makefile("rb") as second_reader,
+                    ):
+                        self.negotiate(first, first_reader)
+                        player_id = self.register_login_account(first, first_reader, **fields)
+                        first.sendall(encode_message(ClientCommand.LOGIN, {"req_id": "pending", **fields}))
+                        self.assertTrue(entered.wait(5))
+                        self.negotiate(second, second_reader)
+                        self.assert_error(self.exchange(
+                            first, first_reader, ClientCommand.GUEST, "pending-guest", nickname="Khách",
+                        ), ErrorCode.INVALID_STATE)
+                        first.shutdown(socket.SHUT_RDWR)
+                        self.assertTrue(disconnected.wait(5))
+                        release.set()
+                        reply = self.exchange(
+                            second, second_reader, ClientCommand.LOGIN, "after-close", **fields,
+                        )
+                        self.assertIs(reply.command, ServerMessage.OK)
+                        self.assertEqual(reply.payload["data"]["player_id"], player_id)
+            finally:
+                release.set()
