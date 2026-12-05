@@ -62,7 +62,8 @@ class ShutdownReport:
 class ApplicationLifecycle:
     """Supervise one application lifetime from the constructing thread.
 
-    admission, coordinator and pool must belong to the same composition.
+    Configured components must share the same admission queue. A runtime
+    without background operations can omit the pool by passing None.
     Adapters are mandatory: start_producers() starts external producers;
     stop_ingress() stops NEW external work, not completion/cleanup delivery;
     quiesce_producers(remaining_seconds) stops and joins all external producers
@@ -85,18 +86,21 @@ class ApplicationLifecycle:
     """
 
     def __init__(self, admission: EventAdmission, coordinator: ApplicationCoordinator,
-                 pool: BackgroundWorkerPool, *,
+                 pool: BackgroundWorkerPool | None, *,
                  start_producers: Callable[[], None], stop_ingress: Callable[[], None],
                  quiesce_producers: Callable[[float], bool],
                  disconnect: Callable[[str, str], None],
                  disconnect_capacity: int = DEFAULT_DISCONNECT_CAPACITY) -> None:
-        if not isinstance(admission, EventAdmission) or not isinstance(coordinator, ApplicationCoordinator) or not isinstance(pool, BackgroundWorkerPool):
+        if (not isinstance(admission, EventAdmission)
+                or not isinstance(coordinator, ApplicationCoordinator)
+                or (pool is not None and not isinstance(pool, BackgroundWorkerPool))):
             raise TypeError("Expected application components.")
         if not all(callable(fn) for fn in (start_producers, stop_ingress, quiesce_producers, disconnect)):
             raise ValueError("External lifecycle adapters are required.")
         if type(disconnect_capacity) is not int or disconnect_capacity < 1:
             raise ValueError("disconnect_capacity must be a positive integer.")
-        if coordinator.state is not CoordinatorState.NEW or pool.state is not PoolState.NEW:
+        if (coordinator.state is not CoordinatorState.NEW
+                or (pool is not None and pool.state is not PoolState.NEW)):
             raise ValueError("Lifecycle requires fresh components.")
         self._admission = admission
         self._coordinator = coordinator
@@ -213,12 +217,12 @@ class ApplicationLifecycle:
             self._issue("ADMISSION", "CONTROL_FULL")
         if self._coordinator.state is CoordinatorState.FAILED:
             self._issue("COORDINATOR", "FAILED")
-        if self._pool.state is PoolState.FAILED:
+        if self._pool is not None and self._pool.state is PoolState.FAILED:
             self._issue("WORKER_POOL", "FAILED")
         if running:
             if self._coordinator.state is not CoordinatorState.RUNNING or not self._coordinator.is_alive:
                 self._issue("COORDINATOR", "UNEXPECTED_STOP")
-            if self._pool.state is not PoolState.RUNNING or not self._pool.is_alive:
+            if self._pool is not None and (self._pool.state is not PoolState.RUNNING or not self._pool.is_alive):
                 self._issue("WORKER_POOL", "UNEXPECTED_STOP")
             if self._admission.snapshot().sealed:
                 self._issue("ADMISSION", "UNEXPECTED_SEAL")
@@ -240,7 +244,8 @@ class ApplicationLifecycle:
             raise RuntimeError("Lifecycle cannot be restarted.")
         self._set_state(LifecycleState.STARTING)
         try:
-            self._pool.start()
+            if self._pool is not None:
+                self._pool.start()
             self._coordinator.start()
             self._external_attempted = True
             self._external_quiesced = False
@@ -292,6 +297,8 @@ class ApplicationLifecycle:
             time.sleep(min(POLL_INTERVAL, remaining))
 
     def _join_pool(self, deadline: float) -> bool:
+        if self._pool is None:
+            return True
         while True:
             self._pump_disconnects()
             try:
@@ -362,7 +369,8 @@ class ApplicationLifecycle:
 
         # Keep the consumer and admission alive until job handoff finishes.
         try:
-            self._pool.stop_accepting()
+            if self._pool is not None:
+                self._pool.stop_accepting()
         except Exception as error:
             self._issue("STOP_POOL", type(error).__name__)
         pool_joined = self._join_pool(deadline)
@@ -398,23 +406,26 @@ class ApplicationLifecycle:
         self._pump_disconnects()
         self._check_health(running=False)
         a = self._admission.snapshot()
-        p = self._pool.snapshot()
+        p = self._pool.snapshot() if self._pool is not None else None
+        pool_alive = self._pool is not None and self._pool.is_alive
         c = self._coordinator.snapshot()
         if a.pending_count or c.last_processed_sequence != a.last_sequence:
             self._issue("DRAIN", "UNPROCESSED_EVENTS")
-        if p.outstanding_count or p.undelivered_count or p.accepted_count != p.admitted_count:
+        if p is not None and (p.outstanding_count or p.undelivered_count or p.accepted_count != p.admitted_count):
             self._issue("DRAIN", "INCOMPLETE_JOBS")
         if self.pending_disconnects:
             self._issue("DRAIN", "PENDING_DISCONNECTS")
-        if self._coordinator.is_alive or self._pool.is_alive:
+        if self._coordinator.is_alive or pool_alive:
             self._issue("DRAIN", "LIVE_THREADS")
-        if c.state not in (CoordinatorState.NEW, CoordinatorState.STOPPED) or p.state is not PoolState.STOPPED:
+        if (c.state not in (CoordinatorState.NEW, CoordinatorState.STOPPED)
+                or (p is not None and p.state is not PoolState.STOPPED)):
             self._issue("DRAIN", "INVALID_TERMINAL_STATE")
         if time.monotonic() > deadline:
             self._issue("SHUTDOWN", "DEADLINE_EXCEEDED")
         state = LifecycleState.FAILED if self._issues else LifecycleState.STOPPED
         self._set_state(state)
         self._report = ShutdownReport(state, tuple(self._issues), self._shutdown_sequence,
-            a.pending_count, p.outstanding_count, p.undelivered_count, self.pending_disconnects,
-            self._coordinator.is_alive, self._pool.is_alive, self._external_quiesced)
+            a.pending_count, p.outstanding_count if p is not None else 0,
+            p.undelivered_count if p is not None else 0, self.pending_disconnects,
+            self._coordinator.is_alive, pool_alive, self._external_quiesced)
         return self._report

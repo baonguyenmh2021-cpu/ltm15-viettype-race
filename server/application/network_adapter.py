@@ -1,7 +1,7 @@
 """Translate TCP connection callbacks into ordered application events."""
 
 import logging
-from threading import Event
+from threading import Event, Lock
 
 from common.protocol import DecodedMessage, ProtocolError
 from common.validators import ValidationError
@@ -26,6 +26,8 @@ class NetworkAdapter:
 
     def __init__(self, config: ServerConfig, admission: EventAdmission) -> None:
         self.admission = admission
+        self._ingress_lock = Lock()
+        self._ingress_open = True
         self.server = TCPServer(
             config,
             self._command,
@@ -39,6 +41,12 @@ class NetworkAdapter:
         self.server.serve_forever()
         if self._control_failed.is_set():
             raise RuntimeError("TCP application control event was rejected")
+
+    def stop_ingress(self) -> None:
+        """Pause application intake while existing connections remain open."""
+        with self._ingress_lock:
+            self._ingress_open = False
+            self.server.manager.stop_accepting()
 
     def stop(self) -> None:
         self.server.stop()
@@ -61,27 +69,32 @@ class NetworkAdapter:
         return status
 
     def _connect(self, connection: Connection) -> bool:
-        if self.server.is_stopping:
-            return False
         host, port = connection.address
-        return self._admit(EventDraft(
+        event = EventDraft(
             event_type=EventType.CONNECTED,
             connection_id=connection.connection_id,
             payload=ConnectedPayload(host, port),
-        )) is AdmissionStatus.ACCEPTED
+        )
+        return self._admit_ingress(connection, event) is AdmissionStatus.ACCEPTED
+
+    def _admit_ingress(self, connection: Connection, event: EventDraft) -> AdmissionStatus | None:
+        with self._ingress_lock:
+            if not self._ingress_open or self.server.is_stopping or connection.is_closed:
+                return None
+            return self._admit(event)
 
     def _command(self, connection: Connection, message: DecodedMessage) -> None:
-        if self.server.is_stopping or connection.is_closed:
-            return
-        status = self._admit(EventDraft.from_command(connection.connection_id, message))
-        if status is not AdmissionStatus.ACCEPTED:
+        status = self._admit_ingress(
+            connection, EventDraft.from_command(connection.connection_id, message),
+        )
+        if status not in (None, AdmissionStatus.ACCEPTED, AdmissionStatus.NORMAL_STOPPED):
             connection.close(f"Command admission rejected: {status.value}")
 
     def _violation(self, connection: Connection, error: ProtocolError | ValidationError) -> None:
-        if self.server.is_stopping or connection.is_closed:
-            return
-        status = self._admit(EventDraft.from_protocol_error(connection.connection_id, error))
-        if status is not AdmissionStatus.ACCEPTED:
+        status = self._admit_ingress(
+            connection, EventDraft.from_protocol_error(connection.connection_id, error),
+        )
+        if status not in (None, AdmissionStatus.ACCEPTED):
             connection.close("Protocol event admission rejected")
 
     def _disconnect(self, connection: Connection) -> None:
