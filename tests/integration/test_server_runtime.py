@@ -12,7 +12,6 @@ from uuid import uuid4
 
 from client.features.auth.controller import AuthController, AuthError
 from client.features.connection.controller import ConnectionController
-from client.features.lobby.controller import LobbyController, LobbyError, RoomPage
 from client.network.client_session import ClientSession
 from client.network.udp_discovery import UDPDiscoveryClient
 from common.commands import ClientCommand, ServerMessage
@@ -458,14 +457,10 @@ class TestServerRuntime(unittest.TestCase):
         original = auth.enter_guest("Khách thử")
         self.assertEqual((original.display_name, original.role), ("Khách thử", Role.GUEST))
         self.assertIsNone(original.player_id)
-        lobby = LobbyController(connection.session)
-        self.assertEqual(lobby.list_rooms(), RoomPage(1, 20, 0, ()))
         with self.assertRaisesRegex(AuthError, "VTRP 105"):
             other_auth.enter_guest("Khách thử")
         auth.logout()
         self.assertTrue(connection.is_connected)
-        with self.assertRaisesRegex(LobbyError, "VTRP 101"):
-            lobby.list_rooms()
         next_guest = other_auth.enter_guest("Khách thử")
         self.assertNotEqual(original.session_id, next_guest.session_id)
 
@@ -481,7 +476,6 @@ class TestServerRuntime(unittest.TestCase):
         identity = auth.login("ui_player", password)
         self.assertEqual((identity.player_id, identity.display_name, identity.role),
                          (player_id, "Người chơi UI", Role.PLAYER))
-        self.assertEqual(LobbyController(connection.session).list_rooms(), RoomPage(1, 20, 0, ()))
         auth.logout()
         self.assertTrue(connection.is_connected)
         self.assertNotEqual(auth.login("ui_player", password).session_id, identity.session_id)

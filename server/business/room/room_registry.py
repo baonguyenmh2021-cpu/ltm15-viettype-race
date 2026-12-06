@@ -26,3 +26,11 @@ class RoomRegistry:
     def list_rooms(self) -> tuple[RegisteredRoom, ...]:
         self._assert_owner()
         return tuple(self._rooms.values())
+
+    def get(self, room_id: str) -> RegisteredRoom | None:
+        self._assert_owner()
+        return self._rooms.get(room_id)
+
+    def remove(self, room_id: str) -> None:
+        self._assert_owner()
+        del self._rooms[room_id]

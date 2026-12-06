@@ -3,13 +3,15 @@
 import logging
 import tkinter as tk
 from collections.abc import Callable
-from tkinter import ttk
+from tkinter import simpledialog, ttk
 
 from client.features.auth.controller import AuthError
 from client.features.lobby.controller import LobbyController, LobbyError, RoomPage
+from client.features.room.view import CreateRoomDialog
 from client.ui.theme import BORDER, ERROR, MUTED, SURFACE, TEXT
 from common.enums import Difficulty, RoomState, RoomType
 from common.error_codes import ErrorCode
+from common.models import RoomSnapshot
 
 
 LOGGER = logging.getLogger(__name__)
@@ -28,7 +30,7 @@ class LobbyView(tk.Frame):
     def __init__(
         self, parent: tk.Tk, controller: LobbyController, *, display_name: str, font_family: str,
         submit: Callable, logout: Callable[[], None], on_login_screen: Callable[[str], None],
-        on_leave: Callable[[str, bool], None],
+        on_leave: Callable[[str, bool], None], on_room: Callable[[RoomSnapshot], None],
     ) -> None:
         super().__init__(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
         self._controller = controller
@@ -37,6 +39,7 @@ class LobbyView(tk.Frame):
         self._logout = logout
         self._on_login_screen = on_login_screen
         self._on_leave = on_leave
+        self._on_room = on_room
         self._busy = False
         self._page: RoomPage | None = None
         self._search = ""
@@ -103,6 +106,13 @@ class LobbyView(tk.Frame):
 
         footer = tk.Frame(content, bg=SURFACE)
         footer.pack(fill="x", pady=(10, 0))
+        self.create_button = ttk.Button(footer, text="Tạo phòng", style="Connect.TButton",
+                                        command=self._create_room)
+        self.create_button.pack(side="left", padx=(0, 8))
+        self.join_button = ttk.Button(footer, text="Tham gia", style="Secondary.TButton",
+                                      command=self._join_room)
+        self.join_button.pack(side="left", padx=(0, 12))
+        self.room_list.bind("<<TreeviewSelect>>", lambda _: self.set_busy(self._busy))
         self._feedback = self._label(footer, textvariable=self.message)
         self._feedback.pack(side="left")
         self.next_button = ttk.Button(footer, text="Trang sau", style="Secondary.TButton",
@@ -115,8 +125,12 @@ class LobbyView(tk.Frame):
 
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
-        for control in (self.search_entry, self.refresh_button, self.logout_button, self.leave_button):
+        for control in (self.search_entry, self.refresh_button, self.logout_button,
+                        self.leave_button, self.create_button):
             control.configure(state="disabled" if busy else "normal")
+        room = self._selected_room()
+        can_join = not busy and room is not None and room.state is RoomState.WAITING
+        self.join_button.configure(state="normal" if can_join else "disabled")
         self.difficulty_picker.configure(state="disabled" if busy else "readonly")
         page = self._page
         can_go_back = not busy and page is not None and page.page > 1
@@ -126,6 +140,38 @@ class LobbyView(tk.Frame):
 
     def refresh(self) -> None:
         self._load(1, self.search.get().strip(), _DIFFICULTY_OPTIONS[self.difficulty.get()])
+
+    def _selected_room(self):
+        selection = self.room_list.selection()
+        if self._page is None or not selection:
+            return None
+        return next((room for room in self._page.rooms if room.room_id == selection[0]), None)
+
+    def _create_room(self) -> None:
+        if self._busy:
+            return
+        fields = CreateRoomDialog(self.winfo_toplevel(), title="Tạo phòng").result
+        if fields is None or not self.winfo_exists():
+            return
+        controller = self._controller
+        self._set_message("Đang tạo phòng…")
+        self._submit(lambda: controller.create_room(**fields), self._on_room, on_error=self._failure)
+
+    def _join_room(self) -> None:
+        room = self._selected_room()
+        if self._busy or room is None or room.state is not RoomState.WAITING:
+            return
+        password = None
+        if room.room_type is RoomType.PRIVATE:
+            password = simpledialog.askstring(
+                "Phòng riêng", "Nhập mật khẩu phòng.", parent=self.winfo_toplevel(), show="●",
+            )
+            if password is None or not self.winfo_exists():
+                return
+        controller = self._controller
+        self._set_message("Đang tham gia phòng…")
+        self._submit(lambda: controller.join_room(room.room_id, password),
+                     self._on_room, on_error=self._failure)
 
     def _move(self, offset: int) -> None:
         if self._page is not None:
@@ -141,7 +187,7 @@ class LobbyView(tk.Frame):
             self._page, self._search, self._difficulty = result, search, difficulty
             self.room_list.delete(*self.room_list.get_children())
             for room in result.rooms:
-                self.room_list.insert("", "end", values=(
+                self.room_list.insert("", "end", iid=room.room_id, values=(
                     room.room_name, _ROOM_TYPES[room.room_type], _DIFFICULTIES[room.difficulty],
                     _STATES[room.state], f"{room.player_count}/{room.capacity}",
                 ))

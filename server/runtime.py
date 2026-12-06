@@ -3,22 +3,24 @@
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Event, Thread
 from uuid import uuid4
 
 from common.commands import ClientCommand, ServerMessage
 from common.constants import HEARTBEAT_INTERVAL_SECONDS, HEARTBEAT_TIMEOUT_SECONDS, PROTOCOL_VERSION
-from common.enums import ConnectionState, Difficulty, Role
+from common.enums import ActivityState, ConnectionState, Difficulty, Role, RoomType
 from common.error_codes import ErrorCode
+from common.models import RoomMember
 from common.validators import DEFAULT_PAGE_SIZE, USERNAME, canonical_name
-from server.application.authorization import AuthorizationService
+from server.application.authorization import AuthorizationService, AuthorizationSnapshot
 from server.application.command_dispatcher import (
     CommandContext, CommandDispatcher, CommandOutcome, CommandRejected, DispatchContractError,
+    DispatchResult, DispatchStatus,
 )
 from server.application.coordinator import ApplicationCoordinator
 from server.application.event_admission import EventAdmission
-from server.application.event_publisher import EventPublisher
+from server.application.event_publisher import Audience, EventPublisher
 from server.application.events import ApplicationEvent, EventDraft, EventType, TimerPayload
 from server.application.lifecycle import ApplicationLifecycle, POLL_INTERVAL
 from server.application.network_adapter import NetworkAdapter
@@ -29,6 +31,7 @@ from server.application.worker_pool import (
 from server.business.auth.passwords import PASSWORD_ITERATIONS, derive_password, verify_password
 from server.business.lobby.lobby_service import LobbyService
 from server.business.room.room_registry import RoomRegistry
+from server.business.room.room_service import RoomService
 from server.config import ServerConfig
 from server.network.udp_discovery import UDPDiscoveryServer
 from server.repositories.account_repository import (
@@ -107,6 +110,7 @@ class ServerRuntime:
         self._sessions = SessionRegistry(assert_owner=self._coordinator.assert_owner_thread)
         self._rooms = RoomRegistry(assert_owner=self._coordinator.assert_owner_thread)
         self._lobby = LobbyService(self._rooms)
+        self._room_service = RoomService(self._rooms)
         self._account_worker = None
         if self._accounts is not None:
             self._account_worker = BackgroundWorkerPool(
@@ -129,13 +133,13 @@ class ServerRuntime:
         )
         self._publisher = EventPublisher(
             self.network.server.manager,
-            resolve_audience=lambda *_: (),
+            resolve_audience=self._resolve_audience,
             request_disconnect=self.lifecycle.request_disconnect,
             assert_owner=self._coordinator.assert_owner_thread,
         )
         if config.sessions_enabled:
             authorization = AuthorizationService(
-                self._sessions.lookup_connection,
+                self._authorization_for,
                 lookup_session=self._sessions.lookup_session,
                 assert_owner=self._coordinator.assert_owner_thread,
             )
@@ -146,6 +150,10 @@ class ServerRuntime:
                 ClientCommand.QUIT: self._quit,
                 ClientCommand.PONG: self._pong,
                 ClientCommand.LIST_ROOMS: self._list_rooms,
+                ClientCommand.CREATE: self._create_room,
+                ClientCommand.JOIN: self._join_room,
+                ClientCommand.GET_ROOM: self._get_room,
+                ClientCommand.LEAVE: self._leave_room,
             }
             if self._account_worker is not None:
                 routes[ClientCommand.REGISTER] = self._register
@@ -163,8 +171,40 @@ class ServerRuntime:
             routes,
             authorize=authorize,
             assert_owner=self._coordinator.assert_owner_thread,
-            on_result=self._publisher.handle_result,
+            on_result=self._publish_command_result,
         )
+
+    def _authorization_for(self, connection_id: str) -> AuthorizationSnapshot | None:
+        identity = self._sessions.lookup_connection(connection_id)
+        if identity is None:
+            return None
+        room = self._room_service.room_for(identity.session_id)
+        if room is None:
+            return identity
+        return replace(
+            identity, activity=ActivityState.IN_ROOM, room_id=room.room_id,
+            room_state=room.state, is_host=room.host_id == identity.session_id,
+        )
+
+    def _resolve_audience(
+        self, audience: Audience, room_id: str | None, _message: ServerMessage,
+    ) -> tuple[str, ...]:
+        if audience is not Audience.ROOM or room_id is None:
+            return ()
+        room = self._rooms.get(room_id)
+        if room is None:
+            return ()
+        return tuple(
+            identity.connection_id
+            for member in room.snapshot.members
+            if (identity := self._sessions.lookup_session(member.id)) is not None
+        )
+
+    def _publish_command_result(self, result: DispatchResult) -> None:
+        self._publisher.handle_result(result)
+        if result.context.command is ClientCommand.JOIN and result.outcome.status is DispatchStatus.OK:
+            snapshot = result.outcome.copy_data()
+            self._publisher.publish_room(snapshot["room_id"], ServerMessage.ROOM_UPDATE, snapshot)
 
     def _hello(self, context: CommandContext) -> CommandOutcome:
         if context.payload.body["version"] != PROTOCOL_VERSION:
@@ -207,6 +247,43 @@ class ServerRuntime:
             difficulty=Difficulty(difficulty) if difficulty is not None else None,
         ))
 
+    def _room_member(self, connection_id: str) -> RoomMember:
+        identity = self._sessions.lookup_connection(connection_id)
+        name = self._sessions.display_name(connection_id)
+        if identity is None or identity.session_id is None or name is None:
+            raise DispatchContractError("Room command requires an authenticated room identity.")
+        return RoomMember(identity.session_id, name, False)
+
+    def _create_room(self, context: CommandContext) -> CommandOutcome:
+        body = context.payload.body
+        snapshot = self._room_service.create(
+            self._room_member(context.connection_id), name=body["room_name"],
+            capacity=body["capacity"], room_type=RoomType(body["room_type"]),
+            difficulty=Difficulty(body["difficulty"]), password=body.get("password"),
+        )
+        return CommandOutcome.ok(snapshot.to_payload())
+
+    def _join_room(self, context: CommandContext) -> CommandOutcome:
+        body = context.payload.body
+        snapshot = self._room_service.join(
+            self._room_member(context.connection_id), body["room_id"], body.get("password"),
+        )
+        return CommandOutcome.ok(snapshot.to_payload())
+
+    def _get_room(self, context: CommandContext) -> CommandOutcome:
+        member = self._room_member(context.connection_id)
+        room = self._room_service.room_for(member.id)
+        return CommandOutcome.ok(room.to_payload())
+
+    def _leave_room(self, context: CommandContext) -> CommandOutcome:
+        self._remove_room_membership(self._room_member(context.connection_id).id)
+        return CommandOutcome.ok({})
+
+    def _remove_room_membership(self, session_id: str | None) -> None:
+        room = self._room_service.leave(session_id)
+        if room is not None:
+            self._publisher.publish_room(room.room_id, ServerMessage.ROOM_UPDATE, room.to_payload())
+
     def _register(self, context: CommandContext) -> CommandOutcome:
         username = canonical_name(context.payload.body["username"])
         if not USERNAME.check(username):
@@ -220,7 +297,9 @@ class ServerRuntime:
         return self._submit_account_job(context, username)
 
     def _logout(self, context: CommandContext) -> CommandOutcome:
+        identity = self._sessions.lookup_connection(context.connection_id)
         self._sessions.logout(context.connection_id)
+        self._remove_room_membership(identity.session_id)
         return CommandOutcome.ok({})
 
     def _quit(self, context: CommandContext) -> CommandOutcome:
@@ -324,6 +403,7 @@ class ServerRuntime:
     ) -> CommandOutcome:
         session = self._sessions.open_session(
             connection_id, role=Role(identity["role"]), player_id=identity["player_id"],
+            display_name=identity["display_name"],
         )
         return CommandOutcome.ok({**identity, "session_id": session.session_id})
 
@@ -365,7 +445,9 @@ class ServerRuntime:
 
     def _forget_connection(self, connection_id: str) -> None:
         self._heartbeats.pop(connection_id, None)
-        self._sessions.disconnected(connection_id)
+        identity = self._sessions.disconnected(connection_id)
+        if identity is not None:
+            self._remove_room_membership(identity.session_id)
 
     def _close(self, connection_id: str, reason: str) -> None:
         # Suppress queued commands while the supervisor closes the socket.

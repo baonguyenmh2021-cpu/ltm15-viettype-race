@@ -9,12 +9,15 @@ from tkinter import font, ttk
 from client.features.auth.controller import AuthController, AuthIdentity
 from client.features.auth.view import AuthView
 from client.features.connection.controller import ConnectionController, ConnectionInfo
-from client.features.lobby.controller import LobbyController
+from client.features.lobby.controller import LobbyController, LobbyError
 from client.features.lobby.view import LobbyView
+from client.features.room.view import RoomView
 from client.network.client_session import HandshakeError
 from client.network.udp_discovery import DiscoveredServer
 from client.ui.theme import BACKGROUND, BLUE, BLUE_HOVER, BLUE_LIGHT, BORDER, ERROR, HERO, MUTED, SUCCESS, SURFACE, TEXT
 from common.constants import PROTOCOL_VERSION
+from common.error_codes import ErrorCode
+from common.models import RoomSnapshot
 
 
 LOGGER = logging.getLogger(__name__)
@@ -27,6 +30,8 @@ class ConnectionView:
         self._result: ConnectionInfo | None = None
         self._auth_view: AuthView | None = None
         self._lobby_view: LobbyView | None = None
+        self._lobby_controller: LobbyController | None = None
+        self._room_view: RoomView | None = None
         self._servers: dict[str, DiscoveredServer] = {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="connection-ui")
         self._task: Future[object] | None = None
@@ -232,6 +237,8 @@ class ConnectionView:
             self._auth_view.set_busy(busy)
         if self._lobby_view is not None:
             self._lobby_view.set_busy(busy)
+        if self._room_view is not None:
+            self._room_view.set_busy(busy)
 
     def _submit[T](self, action: Callable[[], T], on_success: Callable[[T], None], *,
                    on_error: Callable[[Exception], None] | None = None) -> None:
@@ -310,10 +317,12 @@ class ConnectionView:
         if session is None or not session.is_ready:
             self._disconnect("Kết nối với máy chủ đã bị ngắt.", ERROR)
             return
+        self._lobby_controller = LobbyController(session)
         self._lobby_view = LobbyView(
-            self.root, LobbyController(session), display_name=identity.display_name,
+            self.root, self._lobby_controller, display_name=identity.display_name,
             font_family=self._family, submit=self._submit, logout=self._auth_view.controller.logout,
             on_login_screen=self._show_login_again, on_leave=self._leave_auth,
+            on_room=lambda snapshot: self._show_room(snapshot, identity.session_id),
         )
         self._connection_body.grid_remove()
         self._lobby_view.grid(row=1, column=0, sticky="nsew", padx=44, pady=22)
@@ -321,10 +330,50 @@ class ConnectionView:
         self._lobby_view.refresh()
 
     def _close_lobby(self) -> None:
+        if self._room_view is not None:
+            self._room_view.destroy()
+            self._room_view = None
         if self._lobby_view is not None:
             self._lobby_view.destroy()
             self._lobby_view = None
+            self._lobby_controller = None
             self._connection_body.grid()
+
+    def _show_room(self, snapshot: RoomSnapshot, identity_id: str) -> None:
+        self._lobby_view.grid_remove()
+        self._room_view = RoomView(
+            self.root, snapshot, identity_id=identity_id, font_family=self._family,
+            on_leave=self._leave_room,
+        )
+        self._room_view.grid(row=1, column=0, sticky="nsew", padx=44, pady=22)
+
+    def _leave_room(self) -> None:
+        controller, view = self._lobby_controller, self._room_view
+        room_id = view.room_id
+        view.message.set("")
+        self._submit(lambda: controller.leave_room(room_id), self._return_to_lobby,
+                     on_error=self._room_action_failed)
+
+    def _return_to_lobby(self, _: None = None) -> None:
+        self._room_view.destroy()
+        self._room_view = None
+        self._lobby_view.grid()
+        self._sync_controls()
+        self._lobby_view.refresh()
+
+    def _room_action_failed(self, error: Exception) -> None:
+        if isinstance(error, ConnectionError):
+            self._disconnect(str(error), ERROR)
+        elif isinstance(error, LobbyError):
+            if error.code == ErrorCode.UNAUTHENTICATED:
+                self._show_login_again(str(error))
+            elif error.code == ErrorCode.NOT_IN_ROOM:
+                self._return_to_lobby()
+            else:
+                self._room_view.message.set(str(error))
+        else:
+            LOGGER.error("Room action failed: %s", type(error).__name__)
+            self._room_view.message.set("Không hoàn tất được thao tác trong phòng.")
 
     def _show_login_again(self, message: str) -> None:
         self._close_lobby()
@@ -371,6 +420,13 @@ class ConnectionView:
             self._sync_controls()
         elif self._task is None and self._result is not None and not self.controller.is_connected:
             self._disconnect("Kết nối với máy chủ đã bị ngắt.", ERROR)
+        elif self._task is None and self._room_view is not None:
+            try:
+                snapshot = self._lobby_controller.poll_room(self._room_view.room_id)
+                if snapshot is not None:
+                    self._room_view.display(snapshot)
+            except ConnectionError as error:
+                self._room_action_failed(error)
         self.root.after(75, self._tick)
 
     def close(self) -> None:

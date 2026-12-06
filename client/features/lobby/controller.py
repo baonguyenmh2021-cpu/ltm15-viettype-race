@@ -5,17 +5,25 @@ from dataclasses import dataclass
 
 from client.network.client_session import ClientSession, RequestSubmissionError
 from client.network.request_tracker import RequestResult, RequestStatus
-from common.commands import ClientCommand
+from common.commands import ClientCommand, ServerMessage
 from common.enums import Difficulty, RoomState, RoomType
 from common.error_codes import ErrorCode
+from common.models import RoomMember, RoomSnapshot
+from common.protocol import DecodedMessage
 from common.validators import CAPACITY, DEFAULT_PAGE_SIZE, ROOM_NAME, ValidationError, is_identifier
 
 
 _LIST_ERRORS = {
     ErrorCode.UNAUTHENTICATED: "Phiên đăng nhập đã kết thúc.",
-    ErrorCode.FORBIDDEN: "Phiên hiện tại không có quyền xem danh sách phòng.",
-    ErrorCode.FEATURE_DISABLED: "Máy chủ chưa bật danh sách phòng.",
+    ErrorCode.FORBIDDEN: "Phiên hiện tại không có quyền thực hiện thao tác này.",
+    ErrorCode.FEATURE_DISABLED: "Máy chủ chưa bật chức năng này.",
     ErrorCode.INVALID_PAGINATION: "Trang yêu cầu không hợp lệ.",
+    ErrorCode.ROOM_NOT_FOUND: "Phòng đã đóng. Hãy làm mới danh sách.",
+    ErrorCode.ROOM_FULL: "Phòng đã đầy.",
+    ErrorCode.WRONG_ROOM_PASSWORD: "Mật khẩu phòng không đúng.",
+    ErrorCode.INVALID_STATE: "Không thể thực hiện thao tác ở trạng thái hiện tại.",
+    ErrorCode.ALREADY_IN_ROOM: "Bạn đang ở trong một phòng.",
+    ErrorCode.NOT_IN_ROOM: "Bạn không còn ở trong phòng này.",
 }
 
 
@@ -47,6 +55,7 @@ class RoomPage:
 class LobbyController:
     def __init__(self, session: ClientSession) -> None:
         self._session = session
+        self._room_update: dict[str, object] | None = None
 
     def list_rooms(
         self, *, page: int = 1, search: str = "", difficulty: Difficulty | None = None,
@@ -57,13 +66,70 @@ class LobbyController:
             payload["search"] = search
         if difficulty is not None:
             payload["difficulty"] = difficulty.value
+        return self._read_rooms(self._request(ClientCommand.LIST_ROOMS, payload), page)
+
+    def create_room(
+        self, *, name: str, capacity: int, room_type: RoomType, difficulty: Difficulty,
+        password: str | None,
+    ) -> RoomSnapshot:
+        payload = {"room_name": name, "capacity": capacity, "room_type": room_type.value,
+                   "difficulty": difficulty.value}
+        if password is not None:
+            payload["password"] = password
+        return self._read_room_reply(ClientCommand.CREATE, payload)
+
+    def join_room(self, room_id: str, password: str | None) -> RoomSnapshot:
+        payload = {"room_id": room_id}
+        if password is not None:
+            payload["password"] = password
+        return self._read_room_reply(ClientCommand.JOIN, payload)
+
+    def leave_room(self, room_id: str) -> None:
+        self._request(ClientCommand.LEAVE, {"room_id": room_id})
+        self._room_update = None
+
+    def _read_room_reply(self, command: ClientCommand, payload: dict[str, object]) -> RoomSnapshot:
+        data = self._request(command, payload)
+        try:
+            snapshot = _read_snapshot(data)
+            if command is ClientCommand.JOIN and snapshot.room_id != payload["room_id"]:
+                raise ValueError
+            return snapshot
+        except (KeyError, ValueError):
+            self._session.close()
+            raise ConnectionError("Máy chủ trả trạng thái phòng không hợp lệ. Hãy kết nối lại.") from None
+
+    def poll_room(self, room_id: str) -> RoomSnapshot | None:
+        """Read pushed snapshots when the connection worker is idle."""
+        batch = self._session.poll()
+        if batch.disconnected:
+            raise ConnectionError("Kết nối với máy chủ đã bị ngắt.")
+        self._collect_updates(batch.items)
+        update, self._room_update = self._room_update, None
+        if update is None or update.get("room_id") != room_id:
+            return None
+        try:
+            return _read_snapshot(update)
+        except (KeyError, ValueError):
+            raise ConnectionError("Máy chủ gửi trạng thái phòng không hợp lệ.") from None
+
+    def _collect_updates(self, items: tuple[RequestResult | DecodedMessage, ...]) -> None:
+        for item in items:
+            if isinstance(item, DecodedMessage) and item.command is ServerMessage.ROOM_UPDATE:
+                self._room_update = item.payload
+
+    def _request(self, command: ClientCommand, payload: dict[str, object]) -> dict[str, object]:
         if not self._session.is_ready:
             raise ConnectionError("Kết nối với máy chủ đã bị ngắt.")
         try:
-            request = self._session.send_request(ClientCommand.LIST_ROOMS, payload)
+            request = self._session.send_request(command, payload)
         except ValidationError as error:
-            message = ("Tên phòng cần tìm không hợp lệ." if error.field == "search"
-                       else "Bộ lọc hoặc trang yêu cầu không hợp lệ.")
+            message = {
+                "search": "Tên phòng cần tìm không hợp lệ.",
+                "room_name": "Nhập tên phòng từ 1 đến 50 ký tự.",
+                "capacity": "Phòng phải chứa từ 2 đến 8 người.",
+                "password": "Nhập mật khẩu phòng hợp lệ.",
+            }.get(error.field, "Thông tin gửi lên máy chủ không hợp lệ.")
             raise LobbyError(message) from None
         except RuntimeError as error:
             if not self._session.is_ready:
@@ -76,42 +142,76 @@ class LobbyController:
             batch = self._session.poll()
             if batch.disconnected:
                 raise ConnectionError("Kết nối với máy chủ đã bị ngắt.")
+            self._collect_updates(batch.items)
             for item in batch.items:
                 if isinstance(item, RequestResult) and item.request == request:
-                    return self._read_rooms(item, page)
+                    return self._read_result(item, command)
             time.sleep(0.02)
 
-    @staticmethod
-    def _read_rooms(result: RequestResult, requested_page: int) -> RoomPage:
+    def _read_result(self, result: RequestResult, command: ClientCommand) -> dict[str, object]:
         if result.status is RequestStatus.CANCELLED:
             raise ConnectionError("Kết nối với máy chủ đã bị ngắt.")
         if result.status is RequestStatus.TIMEOUT:
-            raise LobbyError("Máy chủ chưa trả danh sách phòng. Bạn có thể làm mới để thử lại.")
+            if command is ClientCommand.LIST_ROOMS:
+                raise LobbyError("Máy chủ chưa trả danh sách phòng. Bạn có thể làm mới để thử lại.")
+            self._session.close()
+            raise ConnectionError("Máy chủ chưa xác nhận thao tác phòng. Hãy kết nối lại.")
         response = result.response
         if result.status is RequestStatus.ERR and response is not None:
             code = response.error_code
-            message = _LIST_ERRORS.get(code, "Máy chủ từ chối yêu cầu danh sách phòng.")
+            message = _LIST_ERRORS.get(code, "Máy chủ từ chối yêu cầu.")
             raise LobbyError(f"{message} (VTRP {code})", code=code)
         if result.succeeded and response is not None:
-            try:
-                data = response.payload["data"]
-                if not isinstance(data, dict):
-                    raise ValueError
-                page, page_size, total, rows = (
-                    data["page"], data["page_size"], data["total"], data["rooms"],
-                )
-                if (type(page) is not int or page != requested_page
-                        or type(page_size) is not int or page_size != DEFAULT_PAGE_SIZE
-                        or type(total) is not int or total < 0 or not isinstance(rows, list)
-                        or len(rows) > max(0, min(page_size, total - (page - 1) * page_size))):
-                    raise ValueError
-                rooms = tuple(_read_room(row) for row in rows)
-                if len({room.room_id for room in rooms}) != len(rooms):
-                    raise ValueError
-                return RoomPage(page, page_size, total, rooms)
-            except (KeyError, ValueError):
-                pass
-        raise LobbyError("Danh sách phòng từ máy chủ không hợp lệ.")
+            data = response.payload.get("data")
+            if isinstance(data, dict):
+                return data
+        self._session.close()
+        raise ConnectionError("Phản hồi của máy chủ không hợp lệ. Hãy kết nối lại.")
+
+    @staticmethod
+    def _read_rooms(data: dict[str, object], requested_page: int) -> RoomPage:
+        try:
+            page, page_size, total, rows = (
+                data["page"], data["page_size"], data["total"], data["rooms"],
+            )
+            if (type(page) is not int or page != requested_page
+                    or type(page_size) is not int or page_size != DEFAULT_PAGE_SIZE
+                    or type(total) is not int or total < 0 or not isinstance(rows, list)
+                    or len(rows) > max(0, min(page_size, total - (page - 1) * page_size))):
+                raise ValueError
+            rooms = tuple(_read_room(row) for row in rows)
+            if len({room.room_id for room in rooms}) != len(rooms):
+                raise ValueError
+            return RoomPage(page, page_size, total, rooms)
+        except (KeyError, ValueError):
+            raise LobbyError("Danh sách phòng từ máy chủ không hợp lệ.") from None
+
+
+def _read_snapshot(data: dict[str, object]) -> RoomSnapshot:
+    room_id, name, host, capacity, rows, wait_ms = (
+        data["room_id"], data["room_name"], data["host_id"], data["capacity"], data["members"],
+        data.get("wait_remaining_ms"),
+    )
+    if (not is_identifier(room_id) or not ROOM_NAME.check(name) or not CAPACITY.check(capacity)
+            or not isinstance(rows, list) or not 1 <= len(rows) <= capacity
+            or (wait_ms is not None and (type(wait_ms) is not int or wait_ms < 0))):
+        raise ValueError
+    members = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError
+        member_id, member_name, ready = row["id"], row["name"], row["ready"]
+        if (not is_identifier(member_id) or not isinstance(member_name, str)
+                or not member_name.strip() or type(ready) is not bool):
+            raise ValueError
+        members.append(RoomMember(member_id, member_name, ready))
+    ids = {member.id for member in members}
+    if not is_identifier(host) or host not in ids or len(ids) != len(members):
+        raise ValueError
+    return RoomSnapshot(
+        room_id, RoomState(data["state"]), tuple(members), host, capacity,
+        Difficulty(data["difficulty"]), name, wait_ms,
+    )
 
 
 def _read_room(row: object) -> RoomSummary:
