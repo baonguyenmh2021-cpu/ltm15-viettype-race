@@ -5,9 +5,14 @@ import os
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from pathlib import Path
-from uuid import NAMESPACE_DNS, uuid5
+from uuid import NAMESPACE_DNS, uuid4, uuid5
 
+from common.constants import (
+    EASY_MAX_CHARS, EASY_MIN_CHARS, HARD_MAX_CHARS, HARD_MIN_CHARS,
+    MEDIUM_MAX_CHARS, MEDIUM_MIN_CHARS,
+)
 from common.enums import Difficulty, ParticipantState
+from common.text_utils import normalize_nfc
 from server.business.race.models import TextPassage
 from server.business.race.text_provider import default_passages
 from server.persistence.jobs import PracticePersistenceJob, RacePersistenceJob
@@ -145,6 +150,40 @@ class RaceStoreUnavailable(RuntimeError):
 
 class RaceConstraintViolation(RuntimeError):
     """A race persistence operation violated a database constraint."""
+
+
+class InvalidTextLengthError(ValueError):
+    """Text content length is outside bounds for its difficulty."""
+
+
+class TextVersionConflictError(RuntimeError):
+    """Optimistic lock check failed for UPDATE_TEXT."""
+
+
+class FileStorageError(RuntimeError):
+    """Typing text file could not be read or written."""
+
+
+class ChecksumMismatchError(RuntimeError):
+    """Stored typing text file SHA-256 does not match DB metadata."""
+
+
+_ADMIN_TEXT_BOUNDS = {
+    Difficulty.EASY: (EASY_MIN_CHARS, EASY_MAX_CHARS),
+    Difficulty.MEDIUM: (MEDIUM_MIN_CHARS, MEDIUM_MAX_CHARS),
+    Difficulty.HARD: (HARD_MIN_CHARS, HARD_MAX_CHARS),
+}
+
+
+def vietnam_date_range_bounds(from_date: str, to_date: str) -> tuple[datetime, datetime]:
+    """Return inclusive [start_utc, end_utc_exclusive) for YYYY-MM-DD..YYYY-MM-DD (UTC+7)."""
+    start_d = date.fromisoformat(from_date)
+    end_d = date.fromisoformat(to_date)
+    if start_d > end_d:
+        raise ValueError("from_date must not exceed to_date")
+    start_local = datetime.combine(start_d, time.min, tzinfo=_VIETNAM_TZ)
+    end_local = datetime.combine(end_d + timedelta(days=1), time.min, tzinfo=_VIETNAM_TZ)
+    return start_local.astimezone(UTC), end_local.astimezone(UTC)
 
 
 class RaceRepository:
@@ -637,4 +676,347 @@ class RaceRepository:
             "page_size": page_size,
             "total": total,
             "entries": entries,
+        }
+
+    def get_performance(
+        self, *, account_id: int, from_date: str, to_date: str,
+    ) -> dict[str, object]:
+        """Return Player performance metrics and daily series across [from_date, to_date] (UTC+7)."""
+        start_utc, end_utc = vietnam_date_range_bounds(from_date, to_date)
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT r.ended_at, s.status, s.wpm, s.accuracy
+                FROM v_race_scores s
+                JOIN races r ON r.race_id = s.race_id
+                WHERE s.account_id = %s
+                  AND r.ended_at >= %s
+                  AND r.ended_at < %s
+                ORDER BY r.ended_at ASC
+                """,
+                (account_id, start_utc, end_utc),
+            ).fetchall()
+
+        total_races = len(rows)
+        completed_wpms: list[float] = []
+        completed_accs: list[float] = []
+        by_day: dict[str, dict[str, object]] = {}
+        for ended_at, status, wpm, acc in rows:
+            local_day = ended_at.astimezone(_VIETNAM_TZ).date().isoformat()
+            bucket = by_day.setdefault(
+                local_day,
+                {"races": 0, "completed": 0, "wpms": [], "accs": []},
+            )
+            bucket["races"] += 1
+            if status == ParticipantState.COMPLETED.value and wpm is not None and acc is not None:
+                w = float(wpm)
+                a = float(acc)
+                completed_wpms.append(w)
+                completed_accs.append(a)
+                bucket["completed"] += 1
+                bucket["wpms"].append(w)
+                bucket["accs"].append(a)
+
+        daily_series = []
+        for day_iso in sorted(by_day):
+            bucket = by_day[day_iso]
+            wpms: list[float] = bucket["wpms"]
+            accs: list[float] = bucket["accs"]
+            daily_series.append({
+                "date": day_iso,
+                "races": bucket["races"],
+                "completed": bucket["completed"],
+                "avg_wpm": round(sum(wpms) / len(wpms), 2) if wpms else None,
+                "avg_accuracy": round(sum(accs) / len(accs), 2) if accs else None,
+            })
+
+        completed_count = len(completed_wpms)
+        return {
+            "from_date": from_date,
+            "to_date": to_date,
+            "total_races": total_races,
+            "completed_races": completed_count,
+            "dnf_races": total_races - completed_count,
+            "avg_wpm": round(sum(completed_wpms) / completed_count, 2) if completed_count else None,
+            "best_wpm": round(max(completed_wpms), 2) if completed_count else None,
+            "avg_accuracy": round(sum(completed_accs) / completed_count, 2) if completed_count else None,
+            "daily_series": daily_series,
+        }
+
+    def list_texts(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        difficulty: Difficulty | None = None,
+        status: str | None = None,
+    ) -> dict[str, object]:
+        """Return paginated latest versions of managed typing texts."""
+        clauses = ["1=1"]
+        params: list[object] = []
+        if difficulty is not None:
+            clauses.append("latest.difficulty = %s")
+            params.append(difficulty.value)
+        if status is not None:
+            clauses.append("latest.status = %s")
+            params.append(status)
+        where = " AND ".join(clauses)
+        offset = (page - 1) * page_size
+        base_cte = """
+            WITH latest AS (
+                SELECT DISTINCT ON (tt.text_id)
+                       tt.text_id::text AS text_id,
+                       tv.version_no,
+                       tv.text_version_id::text AS text_version_id,
+                       tv.title,
+                       tv.difficulty,
+                       tv.char_count,
+                       tt.status,
+                       tv.created_at
+                FROM typing_texts tt
+                JOIN typing_text_versions tv ON tv.text_id = tt.text_id
+                ORDER BY tt.text_id, tv.version_no DESC
+            )
+        """
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""{base_cte}
+                SELECT text_id, version_no, text_version_id, title, difficulty,
+                       char_count, status, created_at, COUNT(*) OVER () AS total
+                FROM latest
+                WHERE {where}
+                ORDER BY created_at DESC, text_id ASC
+                LIMIT %s OFFSET %s
+                """,
+                (*params, page_size, offset),
+            ).fetchall()
+            if rows:
+                total = int(rows[0][8])
+            else:
+                total = int(
+                    connection.execute(
+                        f"{base_cte} SELECT COUNT(*) FROM latest WHERE {where}",
+                        tuple(params),
+                    ).fetchone()[0]
+                )
+        entries = [
+            {
+                "text_id": row[0],
+                "version": int(row[1]),
+                "text_version_id": row[2],
+                "title": row[3],
+                "difficulty": row[4],
+                "char_count": int(row[5]),
+                "status": row[6],
+                "created_at": _iso_utc(row[7]),
+            }
+            for row in rows
+        ]
+        return {
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "entries": entries,
+        }
+
+    def get_text(self, *, text_id: str, version: int) -> dict[str, object] | None:
+        """Fetch one text version's metadata and verify its content file checksum."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT tt.text_id::text, tv.version_no, tv.text_version_id::text,
+                       tv.title, tv.difficulty, tv.char_count, tt.status,
+                       tv.file_path, tv.content_hash, tv.created_at
+                FROM typing_texts tt
+                JOIN typing_text_versions tv ON tv.text_id = tt.text_id
+                WHERE tt.text_id::text = %s AND tv.version_no = %s
+                """,
+                (text_id, version),
+            ).fetchone()
+        if row is None:
+            return None
+        file_path = self._texts_dir / row[7]
+        try:
+            raw_bytes = file_path.read_bytes()
+        except OSError:
+            raise FileStorageError("Typing text file is missing or unreadable.") from None
+        if hashlib.sha256(raw_bytes).hexdigest() != row[8]:
+            raise ChecksumMismatchError("Typing text file checksum mismatch.")
+        return {
+            "text_id": row[0],
+            "version": int(row[1]),
+            "text_version_id": row[2],
+            "title": row[3],
+            "difficulty": row[4],
+            "char_count": int(row[5]),
+            "status": row[6],
+            "content": raw_bytes.decode("utf-8"),
+            "created_at": _iso_utc(row[9]),
+        }
+
+    def _write_text_version_file(self, text_version_id: str, content_nfc: str) -> tuple[str, str]:
+        rel_path = f"{text_version_id}.txt"
+        raw_bytes = content_nfc.encode("utf-8")
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        try:
+            self._texts_dir.mkdir(parents=True, exist_ok=True)
+            target_file = self._texts_dir / rel_path
+            tmp_file = self._texts_dir / f".{rel_path}.tmp"
+            tmp_file.write_bytes(raw_bytes)
+            tmp_file.replace(target_file)
+        except OSError:
+            raise FileStorageError("Unable to persist typing text content file.") from None
+        return rel_path, digest
+
+    @staticmethod
+    def _validate_text_length(content: str, difficulty: Difficulty) -> tuple[str, int]:
+        normalized = normalize_nfc(content)
+        length = len(normalized)
+        low, high = _ADMIN_TEXT_BOUNDS[difficulty]
+        if not low <= length <= high:
+            raise InvalidTextLengthError(
+                f"Text length {length} outside {difficulty.value} bounds ({low}-{high})."
+            )
+        return normalized, length
+
+    def add_text(
+        self, *, title: str, content: str, difficulty: Difficulty, created_by: int,
+    ) -> dict[str, object]:
+        """Create a new ACTIVE typing text (version 1) and persist its content file."""
+        normalized, char_count = self._validate_text_length(content, difficulty)
+        clean_title = normalize_nfc(title).strip()
+        text_id = str(uuid4())
+        text_version_id = str(uuid4())
+        rel_path, digest = self._write_text_version_file(text_version_id, normalized)
+        now = datetime.now(UTC)
+        with self._connection() as connection:
+            connection.execute(
+                """INSERT INTO typing_texts (text_id, status, created_by, created_at)
+                   VALUES (%s, 'ACTIVE', %s, %s)""",
+                (text_id, created_by, now),
+            )
+            connection.execute(
+                """INSERT INTO typing_text_versions (
+                       text_version_id, text_id, version_no, title, difficulty,
+                       char_count, file_path, content_hash, created_by, created_at
+                   ) VALUES (%s, %s, 1, %s, %s, %s, %s, %s, %s, %s)""",
+                (
+                    text_version_id, text_id, clean_title, difficulty.value,
+                    char_count, rel_path, digest, created_by, now,
+                ),
+            )
+        return {
+            "text_id": text_id,
+            "version": 1,
+            "text_version_id": text_version_id,
+            "title": clean_title,
+            "difficulty": difficulty.value,
+            "char_count": char_count,
+            "status": "ACTIVE",
+            "created_at": _iso_utc(now),
+        }
+
+    def update_text(
+        self,
+        *,
+        text_id: str,
+        expected_version: int,
+        title: str,
+        content: str,
+        difficulty: Difficulty,
+        created_by: int,
+    ) -> dict[str, object] | None:
+        """Append a new immutable version using optimistic version checking."""
+        normalized, char_count = self._validate_text_length(content, difficulty)
+        clean_title = normalize_nfc(title).strip()
+        new_version_id = str(uuid4())
+        rel_path, digest = self._write_text_version_file(new_version_id, normalized)
+        now = datetime.now(UTC)
+        with self._connection() as connection:
+            text_row = connection.execute(
+                "SELECT status FROM typing_texts WHERE text_id::text = %s FOR UPDATE",
+                (text_id,),
+            ).fetchone()
+            if text_row is None:
+                return None
+            current_version = int(
+                connection.execute(
+                    "SELECT COALESCE(MAX(version_no), 0) FROM typing_text_versions WHERE text_id::text = %s",
+                    (text_id,),
+                ).fetchone()[0]
+            )
+            if current_version != expected_version:
+                raise TextVersionConflictError("Text version conflict.")
+            next_version = expected_version + 1
+            connection.execute(
+                """INSERT INTO typing_text_versions (
+                       text_version_id, text_id, version_no, title, difficulty,
+                       char_count, file_path, content_hash, created_by, created_at
+                   ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                (
+                    new_version_id, text_id, next_version, clean_title, difficulty.value,
+                    char_count, rel_path, digest, created_by, now,
+                ),
+            )
+        return {
+            "text_id": text_id,
+            "version": next_version,
+            "text_version_id": new_version_id,
+            "title": clean_title,
+            "difficulty": difficulty.value,
+            "char_count": char_count,
+            "status": text_row[0],
+            "created_at": _iso_utc(now),
+        }
+
+    def set_text_status(self, *, text_id: str, status: str) -> dict[str, object] | None:
+        """Toggle a typing text between ACTIVE and INACTIVE."""
+        with self._connection() as connection:
+            updated = connection.execute(
+                """UPDATE typing_texts SET status = %s
+                   WHERE text_id::text = %s
+                   RETURNING text_id::text, status""",
+                (status, text_id),
+            ).fetchone()
+            if updated is None:
+                return None
+            ver = connection.execute(
+                """SELECT version_no, text_version_id::text, title, difficulty, char_count, created_at
+                   FROM typing_text_versions
+                   WHERE text_id::text = %s
+                   ORDER BY version_no DESC LIMIT 1""",
+                (text_id,),
+            ).fetchone()
+        return {
+            "text_id": updated[0],
+            "version": int(ver[0]),
+            "text_version_id": ver[1],
+            "title": ver[2],
+            "difficulty": ver[3],
+            "char_count": int(ver[4]),
+            "status": updated[1],
+            "created_at": _iso_utc(ver[5]),
+        }
+
+    def business_stats(self) -> dict[str, int]:
+        """Return aggregate text, race, and solo practice counts for admin reporting."""
+        with self._connection() as connection:
+            texts_row = connection.execute(
+                """
+                SELECT COUNT(*),
+                       COUNT(*) FILTER (WHERE status = 'ACTIVE')
+                FROM typing_texts
+                """
+            ).fetchone()
+            races_count = int(connection.execute("SELECT COUNT(*) FROM races").fetchone()[0])
+            has_solo = connection.execute("SELECT to_regclass('solo_results')").fetchone()[0] is not None
+            solo_count = (
+                int(connection.execute("SELECT COUNT(*) FROM solo_results").fetchone()[0])
+                if has_solo else 0
+            )
+        return {
+            "total_texts": int(texts_row[0]),
+            "active_texts": int(texts_row[1]),
+            "total_races": races_count,
+            "total_solo_practices": solo_count,
         }

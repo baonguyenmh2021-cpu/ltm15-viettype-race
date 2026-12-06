@@ -60,6 +60,7 @@ class SidebarNav(tk.Frame):
             ("profile", "Hồ sơ", role is Role.PLAYER),
             ("history", "Lịch sử", role is Role.PLAYER),
             ("records", "Kỷ lục", role is Role.PLAYER),
+            ("performance", "Hiệu suất", role is Role.PLAYER),
         ]
         for key, label, allowed in items:
             if not allowed:

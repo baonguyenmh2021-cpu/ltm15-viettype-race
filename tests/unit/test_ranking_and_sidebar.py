@@ -301,7 +301,10 @@ class TestSidebarAndViews(unittest.TestCase):
             on_logout=lambda: None,
             on_disconnect=lambda: None,
         )
-        self.assertEqual(set(player_nav._nav_buttons), {"lobby", "practice", "online", "leaderboard", "profile", "history", "records"})
+        self.assertEqual(
+            set(player_nav._nav_buttons),
+            {"lobby", "practice", "online", "leaderboard", "profile", "history", "records", "performance"},
+        )
         player_nav._nav_buttons["records"].invoke()
         self.assertEqual(nav_clicks, ["records"])
         player_nav.set_active("records")

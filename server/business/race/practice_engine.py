@@ -105,6 +105,10 @@ class PracticeEngine:
     def timeout_seconds(self) -> float:
         return self._timeout_seconds
 
+    def active_count(self) -> int:
+        self._assert_owner()
+        return len(self._active_by_session)
+
     def active_for_session(self, session_id: str | None) -> PracticeSession | None:
         self._assert_owner()
         if session_id is None:

@@ -58,7 +58,8 @@ from server.repositories.account_repository import (
     AccountConstraintViolation, AccountRepository, AccountStoreUnavailable,
 )
 from server.repositories.race_repository import (
-    RaceConstraintViolation, RaceRepository, RaceStoreUnavailable, vietnam_week_bounds,
+    ChecksumMismatchError, FileStorageError, InvalidTextLengthError, RaceConstraintViolation,
+    RaceRepository, RaceStoreUnavailable, TextVersionConflictError, vietnam_week_bounds,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -196,6 +197,9 @@ class ServerRuntime:
                     ClientCommand.GET_PROFILE.value: self._query_profile,
                     ClientCommand.UPDATE_PROFILE.value: self._run_update_profile,
                     ClientCommand.CHANGE_PASSWORD.value: self._run_change_password,
+                    ClientCommand.LIST_ACCOUNTS.value: self._query_list_accounts,
+                    ClientCommand.SET_ACCOUNT_STATUS.value: self._run_set_account_status,
+                    ClientCommand.GET_STATS.value: self._query_stats,
                 })
             if self._race_repo is not None:
                 worker_handlers.update({
@@ -204,6 +208,12 @@ class ServerRuntime:
                     ClientCommand.GET_HISTORY.value: self._query_history,
                     ClientCommand.GET_RACE_DETAIL.value: self._query_race_detail,
                     ClientCommand.GET_PRACTICE_HISTORY.value: self._query_practice_history,
+                    ClientCommand.GET_PERFORMANCE.value: self._query_performance,
+                    ClientCommand.LIST_TEXTS.value: self._query_list_texts,
+                    ClientCommand.GET_TEXT.value: self._query_get_text,
+                    ClientCommand.ADD_TEXT.value: self._run_add_text,
+                    ClientCommand.UPDATE_TEXT.value: self._run_update_text,
+                    ClientCommand.SET_TEXT_STATUS.value: self._run_set_text_status,
                 })
             self._account_worker = BackgroundWorkerPool(
                 self._admission,
@@ -263,6 +273,15 @@ class ServerRuntime:
                 ClientCommand.PRACTICE_FINISH: self._practice_finish,
                 ClientCommand.PRACTICE_CANCEL: self._practice_cancel,
                 ClientCommand.GET_PRACTICE_HISTORY: self._get_practice_history,
+                ClientCommand.GET_PERFORMANCE: self._get_performance,
+                ClientCommand.LIST_TEXTS: self._list_texts,
+                ClientCommand.GET_TEXT: self._get_text,
+                ClientCommand.ADD_TEXT: self._add_text,
+                ClientCommand.UPDATE_TEXT: self._update_text,
+                ClientCommand.SET_TEXT_STATUS: self._set_text_status,
+                ClientCommand.GET_STATS: self._get_stats,
+                ClientCommand.LIST_ACCOUNTS: self._list_accounts,
+                ClientCommand.SET_ACCOUNT_STATUS: self._set_account_status,
             }
             if self._accounts is not None:
                 routes[ClientCommand.REGISTER] = self._register
@@ -731,6 +750,139 @@ class ServerRuntime:
             },
         )
 
+    def _get_performance(self, context: CommandContext) -> CommandOutcome:
+        if self._race_repo is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        account_id = self._require_player_account_id(context.connection_id)
+        body = context.payload.body
+        return self._submit_query_job(
+            context,
+            {
+                "account_id": account_id,
+                "from_date": body["from_date"],
+                "to_date": body["to_date"],
+            },
+        )
+
+    def _require_admin_account_id(self, connection_id: str) -> int:
+        identity = self._sessions.lookup_connection(connection_id)
+        if identity is None or identity.session_id is None or identity.role is not Role.ADMIN:
+            raise CommandRejected(ErrorCode.FORBIDDEN)
+        account_id = self._sessions.account_id_for_session(identity.session_id)
+        if account_id is None:
+            raise CommandRejected(ErrorCode.FORBIDDEN)
+        return account_id
+
+    def _list_texts(self, context: CommandContext) -> CommandOutcome:
+        if self._race_repo is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        self._require_admin_account_id(context.connection_id)
+        body = context.payload.body
+        return self._submit_query_job(
+            context,
+            {
+                "page": body["page"],
+                "page_size": body.get("page_size", DEFAULT_PAGE_SIZE),
+                "difficulty": body.get("difficulty"),
+                "status": body.get("status"),
+            },
+        )
+
+    def _get_text(self, context: CommandContext) -> CommandOutcome:
+        if self._race_repo is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        self._require_admin_account_id(context.connection_id)
+        body = context.payload.body
+        return self._submit_query_job(
+            context,
+            {"text_id": body["text_id"], "version": body["version"]},
+        )
+
+    def _add_text(self, context: CommandContext) -> CommandOutcome:
+        if self._race_repo is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        account_id = self._require_admin_account_id(context.connection_id)
+        body = context.payload.body
+        return self._submit_query_job(
+            context,
+            {
+                "title": body["title"],
+                "content": body["content"],
+                "difficulty": body["difficulty"],
+                "created_by": account_id,
+            },
+        )
+
+    def _update_text(self, context: CommandContext) -> CommandOutcome:
+        if self._race_repo is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        account_id = self._require_admin_account_id(context.connection_id)
+        body = context.payload.body
+        return self._submit_query_job(
+            context,
+            {
+                "text_id": body["text_id"],
+                "expected_version": body["expected_version"],
+                "title": body["title"],
+                "content": body["content"],
+                "difficulty": body["difficulty"],
+                "created_by": account_id,
+            },
+        )
+
+    def _set_text_status(self, context: CommandContext) -> CommandOutcome:
+        if self._race_repo is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        self._require_admin_account_id(context.connection_id)
+        body = context.payload.body
+        return self._submit_query_job(
+            context,
+            {"text_id": body["text_id"], "status": body["status"]},
+        )
+
+    def _list_accounts(self, context: CommandContext) -> CommandOutcome:
+        if self._accounts is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        self._require_admin_account_id(context.connection_id)
+        body = context.payload.body
+        return self._submit_query_job(
+            context,
+            {"page": body["page"], "page_size": body.get("page_size", DEFAULT_PAGE_SIZE)},
+        )
+
+    def _set_account_status(self, context: CommandContext) -> CommandOutcome:
+        if self._accounts is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        actor_id = self._require_admin_account_id(context.connection_id)
+        body = context.payload.body
+        target_id = body["player_id"]
+        if target_id == actor_id:
+            raise CommandRejected(ErrorCode.FORBIDDEN)
+        return self._submit_query_job(
+            context,
+            {"player_id": target_id, "status": body["status"]},
+        )
+
+    def _get_stats(self, context: CommandContext) -> CommandOutcome:
+        self._require_admin_account_id(context.connection_id)
+        section = context.payload.body["section"]
+        connected_clients, authenticated_sessions = self._sessions.stats_snapshot()
+        network_stats = {
+            "connected_clients": connected_clients,
+            "authenticated_sessions": authenticated_sessions,
+            "active_rooms": len(self._rooms.list_rooms()),
+            "active_races": self._race_engine.active_count(),
+            "active_practices": self._practice_engine.active_count(),
+        }
+        if section == "NETWORK":
+            return CommandOutcome.ok({"section": "NETWORK", "network": network_stats})
+        if self._accounts is None or self._race_repo is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        return self._submit_query_job(
+            context,
+            {"section": section, "network": network_stats},
+        )
+
     def _practice_start(self, context: CommandContext) -> CommandOutcome:
         identity = self._sessions.lookup_connection(context.connection_id)
         if identity is None or identity.session_id is None or identity.role is None:
@@ -1144,6 +1296,155 @@ class ServerRuntime:
         except RaceStoreUnavailable:
             raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
 
+    def _query_performance(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            return self._race_repo.get_performance(
+                account_id=fields["account_id"],
+                from_date=fields["from_date"],
+                to_date=fields["to_date"],
+            )
+        except ValueError:
+            raise WorkerJobRejected(ErrorCode.INVALID_DATE_RANGE) from None
+        except RaceStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+
+    def _query_list_texts(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        diff = fields["difficulty"]
+        try:
+            return self._race_repo.list_texts(
+                page=fields["page"],
+                page_size=fields["page_size"],
+                difficulty=Difficulty(diff) if diff is not None else None,
+                status=fields["status"],
+            )
+        except RaceStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+
+    def _query_get_text(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            text = self._race_repo.get_text(text_id=fields["text_id"], version=fields["version"])
+        except ChecksumMismatchError:
+            raise WorkerJobRejected(ErrorCode.CHECKSUM_MISMATCH) from None
+        except FileStorageError:
+            raise WorkerJobRejected(ErrorCode.FILE_STORAGE_ERROR) from None
+        except RaceStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+        if text is None:
+            raise WorkerJobRejected(ErrorCode.TEXT_NOT_FOUND)
+        return text
+
+    def _reload_passages_payload(self) -> list[dict[str, object]]:
+        return [
+            {
+                "text_version_id": p.text_version_id,
+                "difficulty": p.difficulty.value,
+                "content": p.content,
+                "char_count": p.char_count,
+                "title": p.title,
+            }
+            for p in self._race_repo.load_active_passages()
+        ]
+
+    def _run_add_text(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            item = self._race_repo.add_text(
+                title=fields["title"],
+                content=fields["content"],
+                difficulty=Difficulty(fields["difficulty"]),
+                created_by=fields["created_by"],
+            )
+            return {**item, "_reload_passages": self._reload_passages_payload()}
+        except InvalidTextLengthError:
+            raise WorkerJobRejected(ErrorCode.INVALID_TEXT_LENGTH) from None
+        except FileStorageError:
+            raise WorkerJobRejected(ErrorCode.FILE_STORAGE_ERROR) from None
+        except RaceConstraintViolation:
+            raise WorkerJobRejected(ErrorCode.PERSISTENCE_FAILED) from None
+        except RaceStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+
+    def _run_update_text(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            item = self._race_repo.update_text(
+                text_id=fields["text_id"],
+                expected_version=fields["expected_version"],
+                title=fields["title"],
+                content=fields["content"],
+                difficulty=Difficulty(fields["difficulty"]),
+                created_by=fields["created_by"],
+            )
+            if item is None:
+                raise WorkerJobRejected(ErrorCode.TEXT_NOT_FOUND)
+            return {**item, "_reload_passages": self._reload_passages_payload()}
+        except TextVersionConflictError:
+            raise WorkerJobRejected(ErrorCode.TEXT_VERSION_CONFLICT) from None
+        except InvalidTextLengthError:
+            raise WorkerJobRejected(ErrorCode.INVALID_TEXT_LENGTH) from None
+        except FileStorageError:
+            raise WorkerJobRejected(ErrorCode.FILE_STORAGE_ERROR) from None
+        except RaceConstraintViolation:
+            raise WorkerJobRejected(ErrorCode.PERSISTENCE_FAILED) from None
+        except RaceStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+
+    def _run_set_text_status(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            item = self._race_repo.set_text_status(
+                text_id=fields["text_id"], status=fields["status"],
+            )
+            if item is None:
+                raise WorkerJobRejected(ErrorCode.TEXT_NOT_FOUND)
+            return {**item, "_reload_passages": self._reload_passages_payload()}
+        except RaceConstraintViolation:
+            raise WorkerJobRejected(ErrorCode.PERSISTENCE_FAILED) from None
+        except RaceStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+
+    def _query_list_accounts(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            return self._accounts.list_accounts(page=fields["page"], page_size=fields["page_size"])
+        except AccountStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+
+    def _run_set_account_status(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            target = self._accounts.find_credentials_by_id(fields["player_id"])
+            if target is None:
+                raise WorkerJobRejected(ErrorCode.ACCOUNT_NOT_FOUND)
+            if target.role == Role.ADMIN.value and fields["status"] == "LOCKED":
+                raise WorkerJobRejected(ErrorCode.FORBIDDEN)
+            updated = self._accounts.set_account_status(fields["player_id"], fields["status"])
+        except AccountConstraintViolation:
+            raise WorkerJobRejected(ErrorCode.PERSISTENCE_FAILED) from None
+        except AccountStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+        if updated is None:
+            raise WorkerJobRejected(ErrorCode.ACCOUNT_NOT_FOUND)
+        return updated
+
+    def _query_stats(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        section = fields["section"]
+        try:
+            business = {
+                **self._accounts.account_stats(),
+                **self._race_repo.business_stats(),
+            }
+        except (AccountStoreUnavailable, RaceStoreUnavailable):
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+        reply: dict[str, object] = {"section": section, "business": business}
+        if section == "ALL":
+            reply["network"] = fields["network"]
+        return reply
+
     def _query_profile(self, job: WorkerJob) -> dict[str, object]:
         fields = job.copy_data()
         try:
@@ -1226,8 +1527,37 @@ class ServerRuntime:
                     connection_id,
                     str(completion.copy_data()["display_name"]),
                 )
+            reply_data = completion.copy_data() if completion.succeeded else {}
+            if completion.succeeded and "_reload_passages" in reply_data:
+                raw_passages = reply_data.pop("_reload_passages")
+                if not self._custom_text_provider and raw_passages:
+                    from server.business.race.models import TextPassage
+                    passages = tuple(
+                        TextPassage(
+                            text_version_id=p["text_version_id"],
+                            difficulty=Difficulty(p["difficulty"]),
+                            content=p["content"],
+                            char_count=p["char_count"],
+                            title=p["title"],
+                        )
+                        for p in raw_passages
+                    )
+                    self._texts = TextProvider(passages)
+            if (
+                completion.succeeded
+                and pending.command is ClientCommand.SET_ACCOUNT_STATUS
+                and reply_data.get("status") == "LOCKED"
+            ):
+                locked_conn = self._sessions.connection_for_player(int(reply_data["player_id"]))
+                if locked_conn is not None and locked_conn != connection_id:
+                    self._publisher.publish_unicast(
+                        locked_conn,
+                        ServerMessage.SESSION_ENDED,
+                        {"reason": "ACCOUNT_LOCKED"},
+                    )
+                    self._close(locked_conn, "Account locked")
             outcome = (
-                CommandOutcome.ok(completion.copy_data())
+                CommandOutcome.ok(reply_data)
                 if completion.succeeded
                 else CommandOutcome.err(completion.error_code)
             )

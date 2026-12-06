@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from common.constants import COUNTDOWN_SECONDS, MIN_ROOM_PLAYERS, RACE_TIMEOUT_SECONDS
-from common.enums import ParticipantState, RaceState, Role, RoomState, TERMINAL_PARTICIPANT_STATES
+from common.enums import ParticipantState, RaceState, Role, RoomState, TERMINAL_PARTICIPANT_STATES, TERMINAL_RACE_STATES
 from common.error_codes import ErrorCode
 from common.models import RaceResultItem, RaceResultSnapshot, RoomSnapshot
 from server.application.command_dispatcher import CommandRejected
@@ -86,6 +86,10 @@ class RaceEngine:
     @property
     def race_timeout_seconds(self) -> float:
         return self._race_timeout_seconds
+
+    def active_count(self) -> int:
+        self._assert_owner()
+        return sum(1 for race in self._races.values() if race.state not in TERMINAL_RACE_STATES)
 
     def race_for_room(self, room_id: str) -> RaceSession | None:
         self._assert_owner()

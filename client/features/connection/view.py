@@ -7,6 +7,8 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from tkinter import font, ttk
 
+from client.features.admin.controller import AdminController
+from client.features.admin.view import AdminView
 from client.features.auth.controller import AuthController, AuthError, AuthIdentity
 from client.features.auth.view import AuthView
 from client.features.chat.controller import (
@@ -26,6 +28,7 @@ from client.features.race.view import RaceView
 from client.features.ranking.controller import PlayerProfile, RankingController
 from client.features.ranking.history_view import HistoryView
 from client.features.ranking.leaderboard_view import LeaderboardView
+from client.features.ranking.performance_view import PerformanceView
 from client.features.ranking.records_view import RecordsView
 from client.features.room.view import RoomView
 from client.network.client_session import HandshakeError
@@ -49,6 +52,7 @@ class ConnectionView:
         self.controller = controller
         self._result: ConnectionInfo | None = None
         self._auth_view: AuthView | None = None
+        self._admin_view: AdminView | None = None
         self._workspace_frame: tk.Frame | None = None
         self._sidebar: SidebarNav | None = None
         self._lobby_view: LobbyView | None = None
@@ -60,6 +64,7 @@ class ConnectionView:
         self._online_view: OnlineChatView | None = None
         self._leaderboard_view: LeaderboardView | None = None
         self._records_view: RecordsView | None = None
+        self._performance_view: PerformanceView | None = None
         self._history_view: HistoryView | None = None
         self._profile_view: ProfileView | None = None
         self._active_tab = "lobby"
@@ -270,6 +275,8 @@ class ConnectionView:
                                       text="Ngắt kết nối" if self._result else "Kết nối")
         if self._auth_view is not None:
             self._auth_view.set_busy(busy)
+        if self._admin_view is not None:
+            self._admin_view.set_busy(busy)
         if self._sidebar is not None:
             self._sidebar.set_busy(busy)
         if self._lobby_view is not None:
@@ -282,6 +289,8 @@ class ConnectionView:
             self._leaderboard_view.set_busy(busy)
         if self._records_view is not None:
             self._records_view.set_busy(busy)
+        if self._performance_view is not None:
+            self._performance_view.set_busy(busy)
         if self._history_view is not None:
             self._history_view.set_busy(busy)
         if self._profile_view is not None:
@@ -371,6 +380,22 @@ class ConnectionView:
             self._disconnect("Kết nối với máy chủ đã bị ngắt.", ERROR)
             return
         self._identity = identity
+        if identity.role is Role.ADMIN:
+            self._admin_view = AdminView(
+                self.root,
+                AdminController(session),
+                display_name=identity.display_name,
+                font_family=self._family,
+                submit=self._submit,
+                on_logout=self._sidebar_logout,
+                on_disconnect=self._sidebar_disconnect,
+                on_login_screen=self._show_login_again,
+                on_leave=self._leave_auth,
+            )
+            self._connection_body.grid_remove()
+            self._admin_view.grid(row=1, column=0, sticky="nsew", padx=28, pady=22)
+            self._admin_view.refresh()
+            return
         self._lobby_controller = LobbyController(session)
         self._ranking_controller = RankingController(session)
         self._practice_controller = PracticeController(session)
@@ -467,6 +492,13 @@ class ConnectionView:
                     on_login_screen=self._show_login_again, on_leave=self._leave_auth,
                 )
             return self._records_view
+        if tab_key == "performance":
+            if self._performance_view is None:
+                self._performance_view = PerformanceView(
+                    parent, controller, font_family=self._family, submit=self._submit,
+                    on_login_screen=self._show_login_again, on_leave=self._leave_auth,
+                )
+            return self._performance_view
         return None
 
     def _on_practice_active_changed(self, active: bool) -> None:
@@ -493,7 +525,8 @@ class ConnectionView:
             return
         for view in (
             self._lobby_view, self._practice_view, self._online_view,
-            self._leaderboard_view, self._records_view, self._history_view, self._profile_view,
+            self._leaderboard_view, self._records_view, self._performance_view,
+            self._history_view, self._profile_view,
         ):
             if view is not None and view is not target:
                 view.grid_remove()
@@ -544,8 +577,9 @@ class ConnectionView:
             self._room_view.destroy()
             self._room_view = None
         for attr in (
-            "_lobby_view", "_practice_view", "_online_view", "_leaderboard_view", "_records_view",
-            "_history_view", "_profile_view", "_sidebar", "_workspace_frame",
+            "_admin_view", "_lobby_view", "_practice_view", "_online_view", "_leaderboard_view",
+            "_records_view", "_performance_view", "_history_view", "_profile_view",
+            "_sidebar", "_workspace_frame",
         ):
             widget = getattr(self, attr)
             if widget is not None:
@@ -718,7 +752,7 @@ class ConnectionView:
         if self._lobby_view is not None:
             for view in (
                 self._practice_view, self._online_view, self._leaderboard_view,
-                self._records_view, self._history_view, self._profile_view,
+                self._records_view, self._performance_view, self._history_view, self._profile_view,
             ):
                 if view is not None:
                     view.grid_remove()

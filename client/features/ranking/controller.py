@@ -128,6 +128,28 @@ class PlayerProfile:
     role: Role
 
 
+@dataclass(frozen=True, slots=True)
+class DailyPerformancePoint:
+    date: str
+    races: int
+    completed: int
+    avg_wpm: float | None
+    avg_accuracy: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class PerformanceSummary:
+    from_date: str
+    to_date: str
+    total_races: int
+    completed_races: int
+    dnf_races: int
+    avg_wpm: float | None
+    best_wpm: float | None
+    avg_accuracy: float | None
+    daily_series: tuple[DailyPerformancePoint, ...]
+
+
 def recent_vietnam_weeks(count: int = 6, *, now: datetime | None = None) -> tuple[tuple[str, str], ...]:
     """Return (week_start_iso, display_label) for recent Monday-Sunday weeks (UTC+7)."""
     current = (now or datetime.now(_VIETNAM_TZ)).astimezone(_VIETNAM_TZ).date()
@@ -242,6 +264,33 @@ class RankingController:
     def get_profile(self) -> PlayerProfile:
         data = self._request(ClientCommand.GET_PROFILE, {})
         return _parse_profile(data)
+
+    def get_performance(self, *, from_date: str, to_date: str) -> PerformanceSummary:
+        data = self._request(
+            ClientCommand.GET_PERFORMANCE,
+            {"from_date": from_date, "to_date": to_date},
+        )
+        series = tuple(
+            DailyPerformancePoint(
+                date=row["date"],
+                races=int(row["races"]),
+                completed=int(row["completed"]),
+                avg_wpm=float(row["avg_wpm"]) if row["avg_wpm"] is not None else None,
+                avg_accuracy=float(row["avg_accuracy"]) if row["avg_accuracy"] is not None else None,
+            )
+            for row in data["daily_series"]
+        )
+        return PerformanceSummary(
+            from_date=data["from_date"],
+            to_date=data["to_date"],
+            total_races=int(data["total_races"]),
+            completed_races=int(data["completed_races"]),
+            dnf_races=int(data["dnf_races"]),
+            avg_wpm=float(data["avg_wpm"]) if data["avg_wpm"] is not None else None,
+            best_wpm=float(data["best_wpm"]) if data["best_wpm"] is not None else None,
+            avg_accuracy=float(data["avg_accuracy"]) if data["avg_accuracy"] is not None else None,
+            daily_series=series,
+        )
 
     def update_profile(self, display_name: str) -> PlayerProfile:
         cleaned = display_name.strip()
