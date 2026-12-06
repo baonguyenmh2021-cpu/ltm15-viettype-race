@@ -6,7 +6,10 @@ from collections.abc import Callable
 from tkinter import ttk
 
 from client.features.auth.controller import AuthController, AuthError, AuthIdentity
-from client.ui.theme import ERROR, MUTED, SUCCESS, SURFACE, TEXT
+from client.ui.theme import (
+    ERROR, MUTED, SUCCESS, get_palette, release_widget_refs, resolve_theme_color, theme_hook,
+    theme_widget,
+)
 from common.enums import Role
 
 
@@ -20,7 +23,8 @@ class AuthView(tk.Frame):
         submit: Callable, on_leave: Callable[[str, bool], None],
         on_authenticated: Callable[[AuthIdentity], None],
     ) -> None:
-        super().__init__(parent, bg=SURFACE)
+        super().__init__(parent)
+        theme_widget(self, bg="SURFACE")
         self.controller = controller
         self._family = font_family
         self._submit = submit
@@ -28,28 +32,36 @@ class AuthView(tk.Frame):
         self._on_authenticated = on_authenticated
         self._busy = False
         self._username = ""
-        self._controls: list[ttk.Button | ttk.Entry] = []
+        self._controls: list[ttk.Button | ttk.Entry | tk.Button] = []
+        self._tab_buttons: dict[str, tk.Button] = {}
+        self._active_mode = "account"
+        self._message_kind = "MUTED"
         self.fields: dict[str, tk.StringVar] = {}
         self.message = tk.StringVar(self)
+        theme_hook(self, "refresh_theme")
         self.show_login()
 
-    def _label(self, text: str = "", *, size: int = 11, color: str = TEXT, bold: bool = False,
+    def _label(self, text: str = "", *, size: int = 11, color: str = "TEXT", bold: bool = False,
                **options) -> tk.Label:
-        return tk.Label(
-            self, text=text, bg=SURFACE, fg=color,
+        lbl = tk.Label(
+            self, text=text,
             font=(self._family, size, "bold" if bold else "normal"),
             anchor="w", justify="left", **options,
         )
+        theme_widget(lbl, bg="SURFACE", fg=color)
+        return lbl
 
     def _page(self, title: str, subtitle: str = "") -> None:
         for child in self.winfo_children():
             child.destroy()
         self._controls.clear()
+        self._tab_buttons.clear()
         self.fields.clear()
         self.message.set("")
+        self._message_kind = "MUTED"
         self._label(title, size=22, bold=True).pack(fill="x", pady=(0, 4))
         if subtitle:
-            hint = self._label(subtitle, color=MUTED)
+            hint = self._label(subtitle, color="MUTED")
             hint.pack(fill="x", pady=(0, 12))
             hint.bind("<Configure>", lambda event: hint.configure(wraplength=event.width))
 
@@ -64,10 +76,55 @@ class AuthView(tk.Frame):
         self._controls.append(entry)
         return entry
 
-    def _button_row(self) -> tk.Frame:
-        row = tk.Frame(self, bg=SURFACE)
-        row.pack(fill="x", pady=(12, 0))
+    def _button_row(self, *, top: int = 12) -> tk.Frame:
+        row = tk.Frame(self)
+        theme_widget(row, bg="SURFACE")
+        row.pack(fill="x", pady=(top, 0))
         return row
+
+    def _mode_tabs(self, active: str) -> None:
+        self._active_mode = active
+        shell = tk.Frame(self, highlightthickness=1)
+        theme_widget(shell, bg="SURFACE_ALT", highlightbackground="BORDER", highlightcolor="BORDER")
+        shell.pack(fill="x", pady=(0, 8))
+        inner = tk.Frame(shell)
+        theme_widget(inner, bg="SURFACE_ALT")
+        inner.pack(fill="x", padx=4, pady=4)
+        inner.columnconfigure(0, weight=1, uniform="auth_tabs")
+        inner.columnconfigure(1, weight=1, uniform="auth_tabs")
+        specs = (
+            (0, "account", "Tài khoản", self.show_login),
+            (1, "guest", "Khách (Guest)", self.show_guest),
+        )
+        for col, key, label, cmd in specs:
+            selected = key == active
+            btn = tk.Button(
+                inner,
+                text=label,
+                command=None if selected else cmd,
+                relief="flat",
+                bd=0,
+                pady=7,
+                cursor="arrow" if selected else "hand2",
+                font=(self._family, 10, "bold" if selected else "normal"),
+            )
+            btn.grid(row=0, column=col, sticky="ew", padx=2)
+            self._tab_buttons[key] = btn
+            self._controls.append(btn)
+        self._style_mode_tabs()
+
+    def _style_mode_tabs(self) -> None:
+        p = get_palette()
+        for key, btn in self._tab_buttons.items():
+            if not btn.winfo_exists():
+                continue
+            selected = key == self._active_mode
+            btn.configure(
+                bg=p.SURFACE if selected else p.SURFACE_ALT,
+                fg=p.BLUE if selected else p.MUTED,
+                activebackground=p.BLUE_SOFT,
+                activeforeground=p.BLUE,
+            )
 
     def _button(self, row: tk.Frame, label: str, command: Callable[[], None] | None, *,
                 primary: bool = False) -> ttk.Button:
@@ -78,15 +135,24 @@ class AuthView(tk.Frame):
         return button
 
     def _feedback_and_leave(self) -> None:
-        self._feedback = self._label(textvariable=self.message, size=10, color=MUTED)
-        self._feedback.pack(fill="x", pady=(8, 0))
+        self._feedback = self._label(textvariable=self.message, size=10, color="MUTED")
+        self._feedback.pack(fill="x", pady=(10, 0))
         self._feedback.bind("<Configure>", lambda event: event.widget.configure(wraplength=event.width))
-        self._button(self._button_row(), "Đổi máy chủ", lambda: self._on_leave("Đã ngắt kết nối", False))
+        sep = tk.Frame(self, height=1)
+        theme_widget(sep, bg="BORDER")
+        sep.pack(fill="x", pady=(14, 10))
+        self._button(self._button_row(top=0), "⇄  Đổi máy chủ", lambda: self._on_leave("Đã ngắt kết nối", False))
         self.set_busy(self._busy)
 
     def _set_message(self, message: str, color: str = MUTED) -> None:
         self.message.set(message)
-        self._feedback.configure(fg=color)
+        self._message_kind = color
+        self._feedback.configure(fg=resolve_theme_color(color))
+
+    def refresh_theme(self) -> None:
+        self._style_mode_tabs()
+        if hasattr(self, "_feedback") and self._feedback.winfo_exists():
+            self._feedback.configure(fg=resolve_theme_color(self._message_kind))
 
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
@@ -94,13 +160,11 @@ class AuthView(tk.Frame):
             control.configure(state="disabled" if busy else "normal")
 
     def show_login(self, *, message: str = "") -> None:
-        self._page("Đăng nhập", "Chọn tài khoản hoặc vào với tư cách Guest.")
-        tabs = self._button_row()
-        self._button(tabs, "Tài khoản", None, primary=True)
-        self._button(tabs, "Guest", self.show_guest)
+        self._page("Đăng nhập", "Chọn tài khoản hoặc vào nhanh bằng chế độ Khách (Guest).")
+        self._mode_tabs("account")
         username = self._field("username", "Tên đăng nhập", initial=self._username)
         password = self._field("password", "Mật khẩu", masked=True)
-        actions = self._button_row()
+        actions = self._button_row(top=14)
         self._action = self._button(actions, "Đăng nhập", self._login, primary=True)
         self._button(actions, "Đăng ký", self._open_registration)
         self._feedback_and_leave()
@@ -109,12 +173,10 @@ class AuthView(tk.Frame):
         (password if self._username else username).focus_set()
 
     def show_guest(self) -> None:
-        self._page("Vào với tư cách Guest", "Chọn biệt danh hiển thị trong trận đua.")
-        tabs = self._button_row()
-        self._button(tabs, "Tài khoản", self.show_login)
-        self._button(tabs, "Guest", None, primary=True)
+        self._page("Vào với tư cách Guest", "Chọn biệt danh hiển thị trong phòng và đường đua.")
+        self._mode_tabs("guest")
         nickname = self._field("nickname", "Biệt danh")
-        self._action = self._button(self._button_row(), "Vào với tư cách Guest",
+        self._action = self._button(self._button_row(top=14), "Vào với tư cách Guest",
                                     self._enter_guest, primary=True)
         self._feedback_and_leave()
         nickname.focus_set()
@@ -196,3 +258,7 @@ class AuthView(tk.Frame):
         else:
             LOGGER.error("Authentication request failed: %s", type(error).__name__)
             self._set_message("Không hoàn tất được thao tác xác thực.", ERROR)
+
+    def destroy(self) -> None:
+        super().destroy()
+        release_widget_refs(self)

@@ -34,7 +34,13 @@ from client.features.room.view import RoomView
 from client.network.client_session import HandshakeError
 from client.network.udp_discovery import DiscoveredServer
 from client.ui.sidebar import SidebarNav
-from client.ui.theme import BACKGROUND, BLUE, BLUE_HOVER, BLUE_LIGHT, BORDER, ERROR, HERO, MUTED, SUCCESS, SURFACE, TEXT
+from client.ui.theme import (
+    BACKGROUND, BLUE, BLUE_HOVER, BLUE_LIGHT, BLUE_SOFT, BORDER, BORDER_STRONG, ERROR, ERROR_BG,
+    HERO, MUTED, PURPLE, SUCCESS, SUCCESS_BG, SURFACE, SURFACE_ALT, TEXT, THEME_CHOICES,
+    THEME_KEY_BY_LABEL, apply_theme, configure_ttk_styles, configure_zebra_tags,
+    get_active_theme_key, get_palette, load_theme_preference, resolve_theme_color,
+    save_theme_preference, set_active_theme, theme_widget,
+)
 from common.commands import ServerMessage
 from common.constants import PROTOCOL_VERSION
 from common.enums import Difficulty, Role, RoomState
@@ -81,7 +87,9 @@ class ConnectionView:
         root.title("VietType Race")
         root.geometry("1280x800")
         root.minsize(960, 640)
-        root.configure(bg=BACKGROUND)
+        set_active_theme(load_theme_preference())
+        p = get_palette()
+        root.configure(bg=p.BACKGROUND)
         root.columnconfigure(0, weight=1)
         root.rowconfigure(1, weight=1)
         available_fonts = font.families(root)
@@ -93,130 +101,222 @@ class ConnectionView:
         self.port = tk.StringVar(root, value=str(default_port))
         self.discovery_status = tk.StringVar(root, value="Chưa tìm máy chủ.")
         self.status = tk.StringVar(root, value="Chưa kết nối")
+        self._status_kind = "MUTED"
+        self.theme_var = tk.StringVar(root, value=p.label)
         self._build_header()
         self._build_content()
         self._build_footer()
+        self._apply_connection_theme()
         self._sync_controls()
         self.host_entry.focus_set()
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(75, self._tick)
 
     def _setup_styles(self) -> None:
-        style = ttk.Style(self.root)
-        style.theme_use("clam")
-        style.configure("Connect.TButton", background=BLUE, foreground=SURFACE,
-                        font=(self._family, 11, "bold"), padding=(14, 8),
-                        bordercolor=BLUE, focuscolor=BLUE_LIGHT)
-        style.map("Connect.TButton", background=[("disabled", BORDER), ("active", BLUE_HOVER)],
-                  foreground=[("disabled", MUTED)])
-        style.configure("Secondary.TButton", background=SURFACE, foreground=TEXT,
-                        font=(self._family, 10, "bold"), padding=(10, 6),
-                        bordercolor=BORDER, focuscolor=BLUE_LIGHT)
-        style.map("Secondary.TButton", background=[("active", BLUE_LIGHT)],
-                  foreground=[("disabled", MUTED)])
-        style.configure("Endpoint.TEntry", fieldbackground=SURFACE, foreground=TEXT,
-                        bordercolor=BORDER, padding=7, insertcolor=TEXT, lightcolor=SURFACE,
-                        darkcolor=SURFACE)
-        style.map("Endpoint.TEntry", bordercolor=[("focus", BLUE)],
-                  fieldbackground=[("disabled", BACKGROUND)])
-        style.configure("Servers.Treeview", background=SURFACE, fieldbackground=SURFACE,
-                        foreground=TEXT, bordercolor=BORDER, rowheight=27,
-                        font=(self._family, 10))
-        style.configure("Servers.Treeview.Heading", background=BACKGROUND, foreground=MUTED,
-                        font=(self._family, 10, "bold"), padding=4, relief="flat",
-                        bordercolor=BORDER, darkcolor=BORDER, lightcolor=BACKGROUND)
-        style.map("Servers.Treeview", background=[("selected", BLUE_LIGHT)],
-                  foreground=[("selected", TEXT)])
+        configure_ttk_styles(self.root, self._family, get_palette())
 
-    def _label(self, parent, text="", *, size=11, color=TEXT, bg=SURFACE, bold=False, **options):
+    def _label(self, parent, text="", *, size=11, color="TEXT", bg="SURFACE", bold=False, **options):
         weight = "bold" if bold else "normal"
-        return tk.Label(parent, text=text, font=(self._family, size, weight), bg=bg,
-                        fg=color, anchor="w", justify="left", **options)
+        lbl = tk.Label(parent, text=text, font=(self._family, size, weight),
+                       anchor="w", justify="left", **options)
+        theme_widget(lbl, bg=bg, fg=color)
+        return lbl
 
     def _build_header(self) -> None:
-        header = tk.Frame(self.root, bg=SURFACE, height=64)
-        header.grid(row=0, column=0, sticky="ew")
-        header.grid_propagate(False)
-        badge = tk.Canvas(header, width=38, height=36, highlightthickness=0, bg=BLUE)
-        badge.pack(side="left", padx=(26, 12), pady=14)
-        badge.create_rectangle(8, 11, 30, 25, outline=SURFACE, width=2)
-        for y in (15, 19):
-            for x in (12, 17, 22, 27):
-                badge.create_line(x, y, x + 1, y, fill=SURFACE, width=2)
-        badge.create_line(14, 22, 24, 22, fill=SURFACE, width=2)
+        wrapper = tk.Frame(self.root)
+        theme_widget(wrapper, bg="SURFACE")
+        wrapper.grid(row=0, column=0, sticky="ew")
+        header = tk.Frame(wrapper, height=64)
+        theme_widget(header, bg="SURFACE")
+        header.pack(fill="x")
+        header.pack_propagate(False)
+
+        self._badge_canvas = tk.Canvas(header, width=38, height=36, highlightthickness=0)
+        theme_widget(self._badge_canvas, bg="BLUE")
+        self._badge_canvas.pack(side="left", padx=(28, 12), pady=14)
+        self._draw_logo_badge()
+
         self._label(header, "VietType", size=16, bold=True).pack(side="left")
-        self._label(header, "Race", size=16, bold=True, color=BLUE).pack(side="left", padx=5)
+        self._label(header, "Race", size=16, bold=True, color="BLUE").pack(side="left", padx=(4, 10))
+        self._label(
+            header, "·  Đua gõ phím tiếng Việt LAN", size=10, color="MUTED",
+        ).pack(side="left", pady=(2, 0))
+
+        self._header_pill = tk.Label(
+            header,
+            text="●  Chưa kết nối",
+            font=(self._family, 9, "bold"),
+            padx=12,
+            pady=5,
+            highlightthickness=1,
+        )
+        self._header_pill.pack(side="right", padx=(8, 28))
+
+        self.theme_picker = ttk.Combobox(
+            header,
+            textvariable=self.theme_var,
+            values=tuple(label for _, label in THEME_CHOICES),
+            state="readonly",
+            width=21,
+        )
+        self.theme_picker.pack(side="right", padx=(6, 4))
+        self.theme_picker.bind("<<ComboboxSelected>>", self._on_theme_selected)
+        self._label(header, "Giao diện:", size=9, color="MUTED", bold=True).pack(side="right")
+
+        divider = tk.Frame(wrapper, height=1)
+        theme_widget(divider, bg="BORDER")
+        divider.pack(fill="x")
+
+    def _draw_logo_badge(self) -> None:
+        badge = self._badge_canvas
+        badge.delete("all")
+        badge.create_rectangle(7, 10, 31, 26, outline="#FFFFFF", width=2)
+        for y in (14, 18):
+            for x in (11, 16, 21, 26):
+                badge.create_line(x, y, x + 2, y, fill="#FFFFFF", width=2)
+        badge.create_line(13, 22, 25, 22, fill="#FFFFFF", width=2)
+
+    def _on_theme_selected(self, _event: tk.Event | None = None) -> None:
+        key = THEME_KEY_BY_LABEL.get(self.theme_var.get())
+        if not key or key == get_active_theme_key():
+            return
+        save_theme_preference(key)
+        apply_theme(self.root, key, self._family)
+        self._apply_connection_theme()
+
+    def _apply_connection_theme(self) -> None:
+        p = get_palette()
+        self.theme_var.set(p.label)
+        if hasattr(self, "_track_canvas") and self._track_canvas.winfo_exists():
+            self._draw_track(self._track_canvas, max(self._track_canvas.winfo_width(), 260))
+        self._refresh_status_widgets()
+        if self._auth_view is not None and self._auth_view.winfo_exists():
+            self._auth_view.refresh_theme()
 
     def _build_content(self) -> None:
-        body = self._connection_body = tk.Frame(self.root, bg=BACKGROUND)
+        body = self._connection_body = tk.Frame(self.root)
+        theme_widget(body, bg="BACKGROUND")
         body.grid(row=1, column=0, sticky="nsew", padx=44, pady=22)
         body.columnconfigure(0, weight=4, uniform="card")
         body.columnconfigure(1, weight=5, uniform="card")
         body.rowconfigure(0, weight=1)
         self._build_hero(body)
-        self._panel = tk.Frame(body, bg=SURFACE, highlightbackground=BORDER, highlightcolor=BORDER,
-                               highlightthickness=1)
+        self._panel = tk.Frame(body, highlightthickness=1)
+        theme_widget(self._panel, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
         self._panel.grid(row=0, column=1, sticky="nsew")
-        form = self._connection_form = tk.Frame(self._panel, bg=SURFACE)
+        form = self._connection_form = tk.Frame(self._panel)
+        theme_widget(form, bg="SURFACE")
         form.pack(fill="both", expand=True, padx=24, pady=20)
         self._label(form, "Kết nối máy chủ", size=22, bold=True).pack(fill="x")
-        self._label(form, "Tìm trong mạng LAN hoặc nhập địa chỉ trực tiếp.", color=MUTED).pack(
+        self._label(form, "Tìm trong mạng LAN hoặc nhập địa chỉ trực tiếp.", color="MUTED").pack(
             fill="x", pady=(4, 14),
         )
         self._build_discovery(form)
-        tk.Frame(form, bg=BORDER, height=1).pack(fill="x", pady=(12, 10))
+        sep = tk.Frame(form, height=1)
+        theme_widget(sep, bg="BORDER")
+        sep.pack(fill="x", pady=(12, 10))
         self._build_address_form(form)
 
     def _build_hero(self, parent: tk.Frame) -> None:
-        hero = tk.Frame(parent, bg=HERO, highlightbackground=BLUE_LIGHT, highlightthickness=1)
-        hero.grid(row=0, column=0, sticky="nsew", padx=(0, 18))
-        intro = tk.Frame(hero, bg=HERO)
+        hero = tk.Frame(parent, highlightthickness=1)
+        theme_widget(hero, bg="HERO", highlightbackground="HERO_BORDER")
+        hero.grid(row=0, column=0, sticky="nsew", padx=(0, 20))
+        intro = tk.Frame(hero)
+        theme_widget(intro, bg="HERO")
         intro.place(relx=0, rely=0.5, relwidth=1, anchor="w")
-        content = tk.Frame(intro, bg=HERO)
-        content.pack(fill="x", padx=24)
-        self._label(content, "Gõ tiếng Việt.", size=28, bg=HERO, bold=True).pack(fill="x")
-        self._label(content, "Đua tốc độ.", size=28, bg=HERO, color=BLUE, bold=True).pack(fill="x")
-        self._label(content, "Đua gõ phím cùng bạn bè qua mạng LAN.", size=10, bg=HERO,
-                    color=MUTED, wraplength=280).pack(fill="x", pady=(9, 22))
-        track = tk.Canvas(content, height=124, bg=HERO, highlightthickness=0)
+        content = tk.Frame(intro)
+        theme_widget(content, bg="HERO")
+        content.pack(fill="x", padx=28)
+
+        hero_badge = tk.Label(
+            content,
+            text="LAN MULTIPLAYER  ·  VTRP 1.0",
+            font=(self._family, 8, "bold"),
+            padx=10,
+            pady=4,
+            anchor="w",
+        )
+        theme_widget(hero_badge, bg="BLUE_LIGHT", fg="BLUE")
+        hero_badge.pack(anchor="w", pady=(0, 14))
+
+        self._label(content, "Gõ tiếng Việt.", size=28, bg="HERO", bold=True).pack(fill="x")
+        self._label(content, "Đua tốc độ.", size=28, bg="HERO", color="BLUE", bold=True).pack(fill="x")
+        self._label(
+            content,
+            "Thi đấu gõ phím thời gian thực qua mạng LAN hoặc Tailscale với đường đua trực quan và bảng xếp hạng tuần.",
+            size=10, bg="HERO", color="MUTED", wraplength=340,
+        ).pack(fill="x", pady=(10, 16))
+
+        chips = tk.Frame(content)
+        theme_widget(chips, bg="HERO")
+        chips.pack(fill="x", pady=(0, 18))
+        for chip_text in ("⚡ Đồng bộ 200ms", "⌨ Chuẩn Unicode NFC", "★ Xếp hạng & Hiệu suất"):
+            chip = tk.Label(
+                chips, text=chip_text,
+                font=(self._family, 8, "bold"), padx=9, pady=4,
+                highlightthickness=1,
+            )
+            theme_widget(chip, bg="SURFACE", fg="TEXT", highlightbackground="HERO_BORDER")
+            chip.pack(side="left", padx=(0, 6))
+
+        track = self._track_canvas = tk.Canvas(content, height=138, highlightthickness=0)
+        theme_widget(track, bg="HERO")
         track.pack(fill="x")
         track.bind("<Configure>", lambda event: self._draw_track(track, event.width))
 
     @staticmethod
     def _draw_track(canvas: tk.Canvas, width: int) -> None:
+        p = get_palette()
         canvas.delete("all")
-        finish = width - 14
-        for index, (progress, color) in enumerate(((0.35, BLUE), (0.63, "#C86A12"),
-                                                   (0.49, "#8052C0"))):
-            y = 22 + 40 * index
-            canvas.create_rectangle(0, y - 12, width, y + 12, fill="#D6E1F4", outline="")
-            canvas.create_line(0, y, finish, y, fill=SURFACE, dash=(6, 4), width=2)
-            for row in range(6):
+        finish = max(120, width - 18)
+        lanes = (
+            (0.38, p.BLUE, p.CAR_GLOW),
+            (0.68, "#EA580C", "#FDBA74"),
+            (0.52, p.PURPLE, p.PURPLE_BG),
+        )
+        for index, (progress, color, trail_color) in enumerate(lanes):
+            y = 24 + 44 * index
+            canvas.create_rectangle(2, y - 14, width - 2, y + 14, fill=p.HERO_TRACK_BG, outline=p.HERO_BORDER)
+            canvas.create_line(8, y, finish - 2, y, fill=p.SURFACE, dash=(6, 5), width=2)
+            for row in range(7):
                 for col in range(3):
-                    x = finish + col * 4
-                    top = y - 12 + row * 4
-                    fill = TEXT if (row + col) % 2 else SURFACE
-                    canvas.create_rectangle(x, top, x + 4, top + 4, fill=fill, outline="")
-            x = progress * (finish - 24)
-            canvas.create_rectangle(x, y - 9, x + 28, y + 9, fill=color, outline="")
-            canvas.create_rectangle(x + 10, y - 5, x + 20, y + 5, fill=SURFACE, outline="")
+                    fx = finish + col * 4
+                    fy = y - 14 + row * 4
+                    fill = p.TEXT if (row + col) % 2 else p.SURFACE
+                    canvas.create_rectangle(fx, fy, fx + 4, fy + 4, fill=fill, outline="")
+            x = max(10, progress * (finish - 42))
+            canvas.create_rectangle(6, y - 4, x + 4, y + 4, fill=trail_color, outline="")
+            for wx in (x + 5, x + 22):
+                canvas.create_oval(wx, y - 11, wx + 7, y - 6, fill=p.TEXT, outline="")
+                canvas.create_oval(wx, y + 6, wx + 7, y + 11, fill=p.TEXT, outline="")
+            canvas.create_rectangle(x, y - 8, x + 34, y + 8, fill=color, outline="")
+            canvas.create_rectangle(x + 9, y - 5, x + 23, y + 5, fill=p.SURFACE, outline="")
+            canvas.create_rectangle(x + 31, y - 6, x + 34, y - 2, fill="#FDE047", outline="")
+            canvas.create_rectangle(x + 31, y + 2, x + 34, y + 6, fill="#FDE047", outline="")
 
     def _build_discovery(self, parent: tk.Frame) -> None:
-        toolbar = tk.Frame(parent, bg=SURFACE)
+        toolbar = tk.Frame(parent)
+        theme_widget(toolbar, bg="SURFACE")
         toolbar.pack(fill="x", pady=(0, 8))
-        self.search_button = ttk.Button(toolbar, text="Tìm máy chủ tự động",
+        self.search_button = ttk.Button(toolbar, text="🔍  Tìm máy chủ tự động",
                                         style="Secondary.TButton", command=self._discover)
         self.search_button.pack(side="left")
-        self._label(toolbar, f"UDP {self.controller.udp_port}", size=9, color=MUTED).pack(
-            side="left", padx=10,
+        udp_badge = tk.Label(
+            toolbar, text=f"UDP {self.controller.udp_port}",
+            font=(self._family, 8, "bold"), padx=8, pady=3,
+            highlightthickness=1,
         )
-        results = tk.Frame(parent, bg=SURFACE)
+        theme_widget(udp_badge, bg="SURFACE_ALT", fg="MUTED", highlightbackground="BORDER")
+        udp_badge.pack(side="left", padx=10)
+        results = tk.Frame(parent)
+        theme_widget(results, bg="SURFACE")
         results.pack(fill="x")
         self.server_list = ttk.Treeview(results, columns=("name", "host", "port"), show="headings",
                                         style="Servers.Treeview", height=3, selectmode="browse")
+        configure_zebra_tags(self.server_list)
         for name, label, width, stretch in (("name", "Máy chủ", 170, True),
                                             ("host", "IPv4", 118, False),
-                                            ("port", "TCP", 58, False)):
+                                            ("port", "TCP", 64, False)):
             self.server_list.heading(name, text=label, anchor="w")
             self.server_list.column(name, width=width, minwidth=width, stretch=stretch)
         scrollbar = ttk.Scrollbar(results, orient="vertical", command=self.server_list.yview)
@@ -225,15 +325,17 @@ class ConnectionView:
         self.server_list.pack(side="left", fill="x", expand=True)
         self.server_list.bind("<<TreeviewSelect>>", lambda _: self._sync_controls())
         self.server_list.bind("<Double-1>", lambda _: self._select_server())
-        actions = tk.Frame(parent, bg=SURFACE)
-        actions.pack(fill="x", pady=(7, 0))
-        self._label(actions, textvariable=self.discovery_status, size=9, color=MUTED).pack(side="left")
+        actions = tk.Frame(parent)
+        theme_widget(actions, bg="SURFACE")
+        actions.pack(fill="x", pady=(8, 0))
+        self._label(actions, textvariable=self.discovery_status, size=9, color="MUTED").pack(side="left")
         self.select_button = ttk.Button(actions, text="Chọn máy chủ", style="Secondary.TButton",
                                          command=self._select_server)
         self.select_button.pack(side="right")
 
     def _build_address_form(self, parent: tk.Frame) -> None:
-        fields = tk.Frame(parent, bg=SURFACE)
+        fields = tk.Frame(parent)
+        theme_widget(fields, bg="SURFACE")
         fields.pack(fill="x")
         fields.columnconfigure(0, weight=1)
         self._label(fields, "Địa chỉ IPv4", size=10, bold=True).grid(row=0, column=0, sticky="w")
@@ -248,21 +350,66 @@ class ConnectionView:
             entry.bind("<Return>", lambda _: self._toggle_connection())
         self.connect_button = ttk.Button(parent, text="Kết nối", style="Connect.TButton",
                                          command=self._toggle_connection)
-        self.connect_button.pack(anchor="w", pady=(12, 0))
+        self.connect_button.pack(anchor="w", pady=(14, 0))
 
     def _build_footer(self) -> None:
-        footer = tk.Frame(self.root, bg=SURFACE, height=34)
-        footer.grid(row=2, column=0, sticky="ew")
-        footer.grid_propagate(False)
-        self._status_label = self._label(footer, textvariable=self.status, size=10, color=MUTED)
-        self._status_label.pack(side="left", padx=24, fill="y")
-        self._label(footer, f"VTRP {PROTOCOL_VERSION}", size=9, color=MUTED).pack(
-            side="right", padx=24, fill="y",
+        wrapper = tk.Frame(self.root)
+        theme_widget(wrapper, bg="SURFACE")
+        wrapper.grid(row=2, column=0, sticky="ew")
+        sep = tk.Frame(wrapper, height=1)
+        theme_widget(sep, bg="BORDER")
+        sep.pack(fill="x")
+        footer = tk.Frame(wrapper, height=34)
+        theme_widget(footer, bg="SURFACE")
+        footer.pack(fill="x")
+        footer.pack_propagate(False)
+        self._status_label = self._label(footer, textvariable=self.status, size=10, color="MUTED")
+        self._status_label.pack(side="left", padx=28, fill="y")
+        self._label(footer, f"VTRP {PROTOCOL_VERSION}  ·  Unicode NFC", size=9, color="MUTED").pack(
+            side="right", padx=28, fill="y",
         )
 
     def _set_status(self, message: str, color: str = MUTED) -> None:
         self.status.set(message)
-        self._status_label.configure(fg=color)
+        if color == SUCCESS:
+            self._status_kind = "SUCCESS"
+        elif color == ERROR:
+            self._status_kind = "ERROR"
+        elif color == BLUE:
+            self._status_kind = "BLUE"
+        else:
+            self._status_kind = "MUTED"
+        self._refresh_status_widgets()
+
+    def _refresh_status_widgets(self) -> None:
+        p = get_palette()
+        self._status_label.configure(fg=resolve_theme_color(self._status_kind))
+        if hasattr(self, "_header_pill"):
+            if self._result is not None and self._status_kind == "SUCCESS":
+                self._header_pill.configure(
+                    text=f"●  {self._result.host}:{self._result.port}",
+                    bg=p.SUCCESS_BG, fg=p.SUCCESS, highlightbackground=p.SUCCESS_BORDER,
+                )
+            elif self._status_kind == "ERROR":
+                self._header_pill.configure(
+                    text="●  Mất / Lỗi kết nối",
+                    bg=p.ERROR_BG, fg=p.ERROR, highlightbackground=p.ERROR_BORDER,
+                )
+            elif self._status_kind == "BLUE":
+                self._header_pill.configure(
+                    text="●  Có thông báo mới",
+                    bg=p.BLUE_SOFT, fg=p.BLUE, highlightbackground=p.BLUE,
+                )
+            elif self._result is not None:
+                self._header_pill.configure(
+                    text=f"●  {self._result.host}:{self._result.port}",
+                    bg=p.SUCCESS_BG, fg=p.SUCCESS, highlightbackground=p.SUCCESS_BORDER,
+                )
+            else:
+                self._header_pill.configure(
+                    text="●  Chưa kết nối",
+                    bg=p.SURFACE_ALT, fg=p.MUTED, highlightbackground=p.BORDER,
+                )
 
     def _sync_controls(self) -> None:
         busy = self._task is not None or self._closing_task is not None
@@ -325,9 +472,10 @@ class ConnectionView:
     def _show_servers(self, servers: tuple[DiscoveredServer, ...]) -> None:
         self.server_list.delete(*self.server_list.get_children())
         self._servers.clear()
-        for server in servers:
+        for idx, server in enumerate(servers):
+            row_tag = "even" if idx % 2 else "odd"
             item = self.server_list.insert("", "end", values=(server.server_name, server.host,
-                                                               server.tcp_port))
+                                                               server.tcp_port), tags=(row_tag,))
             self._servers[item] = server
         if servers:
             self.discovery_status.set(f"Tìm thấy {len(servers)} máy chủ.")
@@ -400,7 +548,8 @@ class ConnectionView:
         self._ranking_controller = RankingController(session)
         self._practice_controller = PracticeController(session)
         self._chat_controller = ChatController(session)
-        self._workspace_frame = tk.Frame(self.root, bg=BACKGROUND)
+        self._workspace_frame = tk.Frame(self.root)
+        theme_widget(self._workspace_frame, bg="BACKGROUND")
         self._workspace_frame.grid_columnconfigure(0, weight=0)
         self._workspace_frame.grid_columnconfigure(1, weight=1)
         self._workspace_frame.grid_rowconfigure(0, weight=1)

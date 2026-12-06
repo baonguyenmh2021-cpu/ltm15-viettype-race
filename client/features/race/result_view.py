@@ -4,7 +4,10 @@ import tkinter as tk
 from collections.abc import Callable
 from tkinter import ttk
 
-from client.ui.theme import BACKGROUND, BORDER, ERROR, MUTED, SUCCESS, SURFACE, TEXT
+from client.ui.theme import (
+    configure_zebra_tags, get_palette, release_widget_refs, theme_hook, theme_tree_tag,
+    theme_widget,
+)
 from common.enums import ParticipantState, Role
 from common.models import RaceResultSnapshot
 
@@ -26,7 +29,8 @@ class ResultView(tk.Frame):
         on_replay: Callable[[], None],
         on_leave: Callable[[], None],
     ) -> None:
-        super().__init__(parent, bg=BACKGROUND)
+        super().__init__(parent)
+        theme_widget(self, bg="BACKGROUND")
         self.room_id = room_id
         self.race_id = result.race_id
         self._identity_id = identity_id
@@ -36,6 +40,7 @@ class ResultView(tk.Frame):
         self._on_replay = on_replay
         self._on_leave = on_leave
         self._busy = False
+        self._save_kind = "MUTED"
 
         self.save_status_var = tk.StringVar(
             self,
@@ -49,30 +54,36 @@ class ResultView(tk.Frame):
 
         self._build(room_name, result)
         self._update_host_state(is_host)
+        theme_hook(self, "refresh_theme")
 
     def _build(self, room_name: str, result: RaceResultSnapshot) -> None:
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
 
-        header = tk.Frame(self, bg=BACKGROUND)
+        header = tk.Frame(self)
+        theme_widget(header, bg="BACKGROUND")
         header.grid(row=0, column=0, sticky="ew", pady=(0, 14))
-        heading = tk.Frame(header, bg=BACKGROUND)
+        heading = tk.Frame(header)
+        theme_widget(heading, bg="BACKGROUND")
         heading.pack(side="left", fill="x", expand=True)
-        tk.Label(
-            heading, text=f"Kết quả · {room_name}", bg=BACKGROUND, fg=TEXT,
+        title_lbl = tk.Label(
+            heading, text=f"Kết quả · {room_name}",
             font=(self._family, 22, "bold"), anchor="w",
-        ).pack(fill="x")
+        )
+        theme_widget(title_lbl, bg="BACKGROUND", fg="TEXT")
+        title_lbl.pack(fill="x")
         self._save_label = tk.Label(
-            heading, textvariable=self.save_status_var, bg=BACKGROUND, fg=MUTED,
+            heading, textvariable=self.save_status_var,
             font=(self._family, 10), anchor="w",
         )
+        theme_widget(self._save_label, bg="BACKGROUND", fg="MUTED")
         self._save_label.pack(fill="x", pady=(2, 0))
 
-        card = tk.Frame(
-            self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1,
-        )
+        card = tk.Frame(self, highlightthickness=1)
+        theme_widget(card, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
         card.grid(row=1, column=0, sticky="nsew")
-        body = tk.Frame(card, bg=SURFACE)
+        body = tk.Frame(card)
+        theme_widget(body, bg="SURFACE")
         body.pack(fill="both", expand=True, padx=20, pady=18)
 
         columns = (
@@ -83,7 +94,8 @@ class ResultView(tk.Frame):
             ("accuracy", "Chính xác", 100, False),
             ("duration", "Thời gian", 100, False),
         )
-        table = tk.Frame(body, bg=SURFACE)
+        table = tk.Frame(body)
+        theme_widget(table, bg="SURFACE")
         table.pack(fill="both", expand=True)
         self.table = ttk.Treeview(
             table,
@@ -95,16 +107,21 @@ class ResultView(tk.Frame):
         for key, label, width, stretch in columns:
             self.table.heading(key, text=label, anchor="w")
             self.table.column(key, width=width, minwidth=width, stretch=stretch)
-        self.table.tag_configure("completed", foreground=SUCCESS)
-        self.table.tag_configure("dnf", foreground=ERROR)
+        configure_zebra_tags(self.table)
+        theme_tree_tag(self.table, "completed", foreground="SUCCESS")
+        theme_tree_tag(self.table, "dnf", foreground="ERROR")
+        theme_tree_tag(self.table, "rank1", background="GOLD_BG")
+        theme_tree_tag(self.table, "rank2", background="SILVER_BG")
+        theme_tree_tag(self.table, "rank3", background="BRONZE_BG")
         scrollbar = ttk.Scrollbar(table, orient="vertical", command=self.table.yview)
         self.table.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         self.table.pack(side="left", fill="both", expand=True)
 
-        for item in result.results:
+        for idx, item in enumerate(result.results):
             is_self = item.id == self._identity_id
             name = f"{item.name} (Bạn)" if is_self else item.name
+            row_tag = "even" if idx % 2 else "odd"
             if item.status is ParticipantState.COMPLETED:
                 rank_str = f"#{item.rank}" if item.rank is not None else "—"
                 status_str = "Hoàn thành"
@@ -114,21 +131,24 @@ class ResultView(tk.Frame):
                     f"{item.duration_ms / 1000:.2f}s"
                     if item.duration_ms is not None else "—"
                 )
-                tag = "completed"
+                tags: tuple[str, ...] = (row_tag, "completed")
+                if item.rank in (1, 2, 3):
+                    tags = (f"rank{item.rank}", "completed")
             else:
                 rank_str = "—"
                 status_str = "DNF"
                 wpm_str = "—"
                 acc_str = "—"
                 dur_str = "—"
-                tag = "dnf"
+                tags = (row_tag, "dnf")
             self.table.insert(
                 "", "end",
                 values=(rank_str, name, status_str, wpm_str, acc_str, dur_str),
-                tags=(tag,),
+                tags=tags,
             )
 
-        footer = tk.Frame(body, bg=SURFACE)
+        footer = tk.Frame(body)
+        theme_widget(footer, bg="SURFACE")
         footer.pack(fill="x", pady=(16, 0))
         self.replay_button = ttk.Button(
             footer, text="Chơi lại", command=self._on_replay, style="Connect.TButton",
@@ -138,15 +158,23 @@ class ResultView(tk.Frame):
             footer, text="Rời phòng", command=self._on_leave, style="Secondary.TButton",
         )
         self.leave_button.pack(side="left", padx=(0, 12))
-        tk.Label(
-            footer, textvariable=self.host_hint_var, bg=SURFACE, fg=MUTED,
+        hint_lbl = tk.Label(
+            footer, textvariable=self.host_hint_var,
             font=(self._family, 10), anchor="w",
-        ).pack(side="left")
+        )
+        theme_widget(hint_lbl, bg="SURFACE", fg="MUTED")
+        hint_lbl.pack(side="left")
 
-        tk.Label(
-            self, textvariable=self.message, bg=BACKGROUND, fg=ERROR,
+        msg_lbl = tk.Label(
+            self, textvariable=self.message,
             font=(self._family, 10), anchor="w",
-        ).grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        )
+        theme_widget(msg_lbl, bg="BACKGROUND", fg="ERROR")
+        msg_lbl.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+
+    def refresh_theme(self) -> None:
+        p = get_palette()
+        self._save_label.configure(fg=getattr(p, self._save_kind, p.MUTED))
 
     def set_host(self, is_host: bool) -> None:
         self._update_host_state(is_host)
@@ -162,10 +190,15 @@ class ResultView(tk.Frame):
     def set_save_status(self, status: str) -> None:
         if status == "SAVED":
             self.save_status_var.set("Đã lưu kết quả vào hệ thống.")
-            self._save_label.configure(fg=SUCCESS)
+            self._save_kind = "SUCCESS"
         elif status == "FAILED":
             self.save_status_var.set("Lưu kết quả thất bại.")
-            self._save_label.configure(fg=ERROR)
+            self._save_kind = "ERROR"
+        self.refresh_theme()
+
+    def destroy(self) -> None:
+        super().destroy()
+        release_widget_refs(self)
 
     def set_busy(self, busy: bool) -> None:
         self._busy = busy

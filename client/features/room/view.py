@@ -12,7 +12,10 @@ from common.constants import MAX_ROOM_PLAYERS, MIN_ROOM_PLAYERS
 from common.enums import Difficulty, RoomState, RoomType
 from common.models import RoomMember, RoomSnapshot
 from common.validators import PASSWORD, ROOM_NAME
-from client.ui.theme import BACKGROUND, BLUE, BORDER, ERROR, MUTED, SUCCESS, SURFACE, TEXT
+from client.ui.theme import (
+    ERROR, configure_zebra_tags, get_palette, release_widget_refs, theme_text_tag, theme_tree_tag,
+    theme_widget,
+)
 
 
 _DIFFICULTIES = {Difficulty.EASY: "Dễ", Difficulty.MEDIUM: "Vừa", Difficulty.HARD: "Khó"}
@@ -27,16 +30,20 @@ _STATES = {
 
 class CreateRoomDialog(simpledialog.Dialog):
     def body(self, master: tk.Frame) -> ttk.Entry:
+        p = get_palette()
+        self.configure(bg=p.SURFACE)
+        master.configure(bg=p.SURFACE)
         self._room_name = tk.StringVar(self)
         self._capacity = tk.StringVar(self, value="4")
         self._type = tk.StringVar(self, value="Công khai")
         self._difficulty = tk.StringVar(self, value="Dễ")
         self._password = tk.StringVar(self)
         self._error = tk.StringVar(self)
-        name_entry = ttk.Entry(master, textvariable=self._room_name, width=31)
+        name_entry = ttk.Entry(master, textvariable=self._room_name, width=31, style="Endpoint.TEntry")
         room_type = ttk.Combobox(master, textvariable=self._type, state="readonly",
                                  values=("Công khai", "Riêng tư"))
-        self._password_entry = ttk.Entry(master, textvariable=self._password, show="●", state="disabled")
+        self._password_entry = ttk.Entry(master, textvariable=self._password, show="●",
+                                         state="disabled", style="Endpoint.TEntry")
         room_type.bind("<<ComboboxSelected>>", self._update_password)
         rows = (
             ("Tên phòng", name_entry),
@@ -50,7 +57,7 @@ class CreateRoomDialog(simpledialog.Dialog):
         for row, (label, widget) in enumerate(rows):
             ttk.Label(master, text=label).grid(row=row, column=0, sticky="w", padx=8, pady=4)
             widget.grid(row=row, column=1, sticky="ew", padx=8, pady=4)
-        ttk.Label(master, textvariable=self._error, foreground=ERROR, wraplength=310).grid(
+        ttk.Label(master, textvariable=self._error, foreground=p.ERROR, wraplength=310).grid(
             row=len(rows), column=0, columnspan=2, sticky="w", padx=8, pady=4,
         )
         return name_entry
@@ -106,7 +113,8 @@ class RoomView(tk.Frame):
         on_difficulty: Callable[[Difficulty], None] | None = None,
         on_chat: Callable[[str], None] | None = None,
     ) -> None:
-        super().__init__(parent, bg=BACKGROUND)
+        super().__init__(parent)
+        theme_widget(self, bg="BACKGROUND")
         self.room_id = snapshot.room_id
         self._identity_id = identity_id
         self._family = font_family
@@ -137,36 +145,45 @@ class RoomView(tk.Frame):
         self.columnconfigure(1, weight=2, uniform="room_cols")
         self.rowconfigure(1, weight=1)
 
-        header = tk.Frame(self, bg=BACKGROUND)
+        header = tk.Frame(self)
+        theme_widget(header, bg="BACKGROUND")
         header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 14))
-        heading = tk.Frame(header, bg=BACKGROUND)
+        heading = tk.Frame(header)
+        theme_widget(heading, bg="BACKGROUND")
         heading.pack(side="left", fill="x", expand=True)
-        tk.Label(
-            heading, textvariable=self.title, bg=BACKGROUND, fg=TEXT,
+        title_lbl = tk.Label(
+            heading, textvariable=self.title,
             font=(self._family, 22, "bold"), anchor="w",
-        ).pack(fill="x")
-        tk.Label(
-            heading, textvariable=self.occupancy, bg=BACKGROUND, fg=MUTED,
+        )
+        theme_widget(title_lbl, bg="BACKGROUND", fg="TEXT")
+        title_lbl.pack(fill="x")
+        occ_lbl = tk.Label(
+            heading, textvariable=self.occupancy,
             font=(self._family, 10), anchor="w",
-        ).pack(fill="x", pady=(2, 0))
+        )
+        theme_widget(occ_lbl, bg="BACKGROUND", fg="MUTED")
+        occ_lbl.pack(fill="x", pady=(2, 0))
         self.leave_button = ttk.Button(
             header, text="Rời phòng", command=self._on_leave, style="Secondary.TButton",
         )
         self.leave_button.pack(side="right", anchor="n", pady=(4, 0))
 
-        left_card = tk.Frame(
-            self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1,
-        )
+        left_card = tk.Frame(self, highlightthickness=1)
+        theme_widget(left_card, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
         left_card.grid(row=1, column=0, sticky="nsew", padx=(0, 16))
-        left_body = tk.Frame(left_card, bg=SURFACE)
+        left_body = tk.Frame(left_card)
+        theme_widget(left_body, bg="SURFACE")
         left_body.pack(fill="both", expand=True, padx=20, pady=18)
 
-        tk.Label(
-            left_body, text="Danh sách người chơi", bg=SURFACE, fg=TEXT,
+        players_title = tk.Label(
+            left_body, text="Danh sách người chơi",
             font=(self._family, 13, "bold"), anchor="w",
-        ).pack(fill="x", pady=(0, 10))
+        )
+        theme_widget(players_title, bg="SURFACE", fg="TEXT")
+        players_title.pack(fill="x", pady=(0, 10))
 
-        table = tk.Frame(left_body, bg=SURFACE)
+        table = tk.Frame(left_body)
+        theme_widget(table, bg="SURFACE")
         table.pack(fill="both", expand=True)
         columns = (
             ("name", "Người chơi", 120, 80, True),
@@ -183,81 +200,113 @@ class RoomView(tk.Frame):
         for key, label, width, minwidth, stretch in columns:
             self.members.heading(key, text=label, anchor="w")
             self.members.column(key, width=width, minwidth=minwidth, stretch=stretch)
-        self.members.tag_configure("ready", foreground=SUCCESS)
-        self.members.tag_configure("not_ready", foreground=MUTED)
+        configure_zebra_tags(self.members)
+        theme_tree_tag(self.members, "ready", foreground="SUCCESS")
+        theme_tree_tag(self.members, "not_ready", foreground="MUTED")
         scrollbar = ttk.Scrollbar(table, orient="vertical", command=self.members.yview)
         self.members.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         self.members.pack(side="left", fill="both", expand=True)
 
-        tk.Frame(left_body, bg=BORDER, height=1).pack(fill="x", pady=(14, 12))
-        diff_header = tk.Frame(left_body, bg=SURFACE)
+        diff_card = tk.Frame(left_body, highlightthickness=1)
+        theme_widget(diff_card, bg="SURFACE_ALT", highlightbackground="BORDER", highlightcolor="BORDER")
+        diff_card.pack(fill="x", pady=(14, 0))
+        diff_inner = tk.Frame(diff_card)
+        theme_widget(diff_inner, bg="SURFACE_ALT")
+        diff_inner.pack(fill="x", padx=12, pady=10)
+        diff_header = tk.Frame(diff_inner)
+        theme_widget(diff_header, bg="SURFACE_ALT")
         diff_header.pack(fill="x")
-        tk.Label(
-            diff_header, text="Độ khó (Chủ phòng)", bg=SURFACE, fg=TEXT,
+        diff_lbl = tk.Label(
+            diff_header, text="Độ khó (Chủ phòng)",
             font=(self._family, 10, "bold"), anchor="w",
-        ).pack(side="left")
+        )
+        theme_widget(diff_lbl, bg="SURFACE_ALT", fg="TEXT")
+        diff_lbl.pack(side="left")
         self.difficulty_picker = ttk.Combobox(
-            left_body,
+            diff_inner,
             textvariable=self.difficulty_var,
             values=tuple(_DIFFICULTIES.values()),
             state="readonly",
         )
         self.difficulty_picker.pack(fill="x", pady=(6, 4))
         self.difficulty_picker.bind("<<ComboboxSelected>>", self._on_difficulty_selected)
-        tk.Label(
-            left_body, textvariable=self.difficulty_hint, bg=SURFACE, fg=MUTED,
+        diff_hint_lbl = tk.Label(
+            diff_inner, textvariable=self.difficulty_hint,
             font=(self._family, 9), anchor="w",
-        ).pack(fill="x")
-
-        right_card = tk.Frame(
-            self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1,
         )
+        theme_widget(diff_hint_lbl, bg="SURFACE_ALT", fg="MUTED")
+        diff_hint_lbl.pack(fill="x")
+
+        right_card = tk.Frame(self, highlightthickness=1)
+        theme_widget(right_card, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
         right_card.grid(row=1, column=1, sticky="nsew")
-        right_body = tk.Frame(right_card, bg=SURFACE)
+        right_body = tk.Frame(right_card)
+        theme_widget(right_body, bg="SURFACE")
         right_body.pack(fill="both", expand=True, padx=20, pady=18)
 
-        tk.Label(
-            right_body, text="TRẠNG THÁI CHỜ", bg=SURFACE, fg=MUTED,
-            font=(self._family, 9, "bold"), anchor="w",
-        ).pack(fill="x")
-        tk.Label(
-            right_body, textvariable=self.wait_status, bg=SURFACE, fg=BLUE,
-            font=(self._family, 24, "bold"), anchor="center",
-        ).pack(fill="x", pady=(14, 4))
-        wait_hint_label = tk.Label(
-            right_body, textvariable=self.wait_hint, bg=SURFACE, fg=MUTED,
-            font=(self._family, 10), anchor="center", justify="center", wraplength=180,
+        status_box = tk.Frame(right_body, highlightthickness=1)
+        theme_widget(status_box, bg="BLUE_SOFT", highlightbackground="BLUE_LIGHT", highlightcolor="BLUE_LIGHT")
+        status_box.pack(fill="x", pady=(0, 12))
+        status_inner = tk.Frame(status_box)
+        theme_widget(status_inner, bg="BLUE_SOFT")
+        status_inner.pack(fill="x", padx=14, pady=12)
+        wait_cap = tk.Label(
+            status_inner, text="TRẠNG THÁI CHỜ",
+            font=(self._family, 8, "bold"), anchor="center",
         )
-        wait_hint_label.pack(fill="x", pady=(0, 14))
+        theme_widget(wait_cap, bg="BLUE_SOFT", fg="MUTED")
+        wait_cap.pack(fill="x")
+        wait_val = tk.Label(
+            status_inner, textvariable=self.wait_status,
+            font=(self._family, 22, "bold"), anchor="center",
+        )
+        theme_widget(wait_val, bg="BLUE_SOFT", fg="BLUE")
+        wait_val.pack(fill="x", pady=(4, 2))
+        wait_hint_label = tk.Label(
+            status_inner, textvariable=self.wait_hint,
+            font=(self._family, 9), anchor="center", justify="center", wraplength=200,
+        )
+        theme_widget(wait_hint_label, bg="BLUE_SOFT", fg="MUTED")
+        wait_hint_label.pack(fill="x")
         wait_hint_label.bind("<Configure>", lambda event: wait_hint_label.configure(wraplength=max(120, event.width)))
 
-        tk.Label(
-            right_body, textvariable=self.ready_summary, bg=SURFACE, fg=TEXT,
+        ready_sum_lbl = tk.Label(
+            right_body, textvariable=self.ready_summary,
             font=(self._family, 11, "bold"), anchor="w",
-        ).pack(fill="x", pady=(4, 12))
+        )
+        theme_widget(ready_sum_lbl, bg="SURFACE", fg="TEXT")
+        ready_sum_lbl.pack(fill="x", pady=(0, 8))
 
         self.ready_button = ttk.Button(
-            right_body, text="Sẵn sàng", command=self._toggle_ready, style="Connect.TButton",
+            right_body, text="Sẵn sàng", command=self._toggle_ready, style="Success.TButton",
         )
-        self.ready_button.pack(fill="x", pady=(0, 14))
+        self.ready_button.pack(fill="x", pady=(0, 10))
 
-        tk.Frame(right_body, bg=BORDER, height=1).pack(fill="x", pady=(4, 12))
+        sep1 = tk.Frame(right_body, height=1)
+        theme_widget(sep1, bg="BORDER")
+        sep1.pack(fill="x", pady=(4, 12))
         rule_hint = tk.Label(
             right_body,
             text=f"Phòng tự động đếm ngược khi tất cả sẵn sàng hoặc hết 30s (tối thiểu {MIN_ROOM_PLAYERS} người).",
-            bg=SURFACE, fg=MUTED, font=(self._family, 9), anchor="w", justify="left", wraplength=180,
+            font=(self._family, 9), anchor="w", justify="left", wraplength=180,
         )
+        theme_widget(rule_hint, bg="SURFACE", fg="MUTED")
         rule_hint.pack(fill="x")
         rule_hint.bind("<Configure>", lambda event: rule_hint.configure(wraplength=max(120, event.width)))
 
-        tk.Frame(right_body, bg=BORDER, height=1).pack(fill="x", pady=(10, 8))
-        tk.Label(
-            right_body, text="Chat phòng", bg=SURFACE, fg=TEXT,
+        sep2 = tk.Frame(right_body, height=1)
+        theme_widget(sep2, bg="BORDER")
+        sep2.pack(fill="x", pady=(10, 8))
+        chat_title = tk.Label(
+            right_body, text="Chat phòng",
             font=(self._family, 10, "bold"), anchor="w",
-        ).pack(fill="x", pady=(0, 4))
+        )
+        theme_widget(chat_title, bg="SURFACE", fg="TEXT")
+        chat_title.pack(fill="x", pady=(0, 4))
 
-        chat_input_row = tk.Frame(right_body, bg=SURFACE)
+        chat_input_row = tk.Frame(right_body)
+        theme_widget(chat_input_row, bg="SURFACE")
         chat_input_row.pack(side="bottom", fill="x", pady=(6, 0))
         self.chat_entry = ttk.Entry(chat_input_row, textvariable=self.chat_draft, style="Endpoint.TEntry")
         self.chat_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
@@ -267,32 +316,34 @@ class RoomView(tk.Frame):
         )
         self.chat_send_button.pack(side="right")
 
-        chat_box = tk.Frame(right_body, bg=BACKGROUND, highlightbackground=BORDER, highlightthickness=1)
+        chat_box = tk.Frame(right_body, highlightthickness=1)
+        theme_widget(chat_box, bg="SURFACE_ALT", highlightbackground="BORDER", highlightcolor="BORDER")
         chat_box.pack(fill="both", expand=True)
         self.chat_log = tk.Text(
             chat_box,
             height=4,
             wrap="word",
-            bg=BACKGROUND,
-            fg=TEXT,
             font=(self._family, 9),
             relief="flat",
             padx=8,
             pady=6,
             state="disabled",
         )
+        theme_widget(self.chat_log, bg="SURFACE_ALT", fg="TEXT", insertbackground="TEXT")
         chat_scroll = ttk.Scrollbar(chat_box, orient="vertical", command=self.chat_log.yview)
         self.chat_log.configure(yscrollcommand=chat_scroll.set)
-        self.chat_log.tag_configure("self", foreground=BLUE)
-        self.chat_log.tag_configure("peer", foreground=TEXT)
-        self.chat_log.tag_configure("time", foreground=MUTED)
+        theme_text_tag(self.chat_log, "self", foreground="BLUE")
+        theme_text_tag(self.chat_log, "peer", foreground="TEXT")
+        theme_text_tag(self.chat_log, "time", foreground="MUTED")
         chat_scroll.pack(side="right", fill="y")
         self.chat_log.pack(side="left", fill="both", expand=True)
 
-        tk.Label(
-            self, textvariable=self.message, bg=BACKGROUND, fg=ERROR,
+        msg_lbl = tk.Label(
+            self, textvariable=self.message,
             font=(self._family, 10), anchor="w",
-        ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        )
+        theme_widget(msg_lbl, bg="BACKGROUND", fg="ERROR")
+        msg_lbl.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
 
     @property
     def snapshot(self) -> RoomSnapshot:
@@ -321,14 +372,17 @@ class RoomView(tk.Frame):
 
         self.members.delete(*self.members.get_children())
         ready_count = 0
-        for member in snapshot.members:
+        for idx, member in enumerate(snapshot.members):
             if member.ready:
                 ready_count += 1
             name = f"{member.name} (Bạn)" if member.id == self._identity_id else member.name
+            role = "★ Chủ phòng" if member.id == snapshot.host_id else "Thành viên"
+            # Preserve exact "Chủ phòng" / "Thành viên" strings expected by tests
             role = "Chủ phòng" if member.id == snapshot.host_id else "Thành viên"
             ready_label = "Sẵn sàng" if member.ready else "Chưa sẵn sàng"
+            row_tag = "even" if idx % 2 else "odd"
             tag = "ready" if member.ready else "not_ready"
-            self.members.insert("", "end", values=(name, role, ready_label), tags=(tag,))
+            self.members.insert("", "end", values=(name, role, ready_label), tags=(row_tag, tag))
 
         self.ready_summary.set(f"{ready_count}/{len(snapshot.members)} đã sẵn sàng")
 
@@ -356,7 +410,7 @@ class RoomView(tk.Frame):
         is_ready = me is not None and me.ready
         self.ready_button.configure(
             text="Hủy sẵn sàng" if is_ready else "Sẵn sàng",
-            style="Secondary.TButton" if is_ready else "Connect.TButton",
+            style="Secondary.TButton" if is_ready else "Success.TButton",
         )
         self._sync_controls()
 
@@ -418,6 +472,7 @@ class RoomView(tk.Frame):
     def destroy(self) -> None:
         self._cancel_wait_tick()
         super().destroy()
+        release_widget_refs(self)
 
     def _schedule_wait_tick(self) -> None:
         if self._wait_after_id is not None:

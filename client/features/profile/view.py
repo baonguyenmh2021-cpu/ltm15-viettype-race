@@ -6,7 +6,9 @@ from collections.abc import Callable
 from tkinter import ttk
 
 from client.features.ranking.controller import PlayerProfile, RankingController, RankingError
-from client.ui.theme import BACKGROUND, BORDER, ERROR, MUTED, SUCCESS, SURFACE, TEXT
+from client.ui.theme import (
+    ERROR, MUTED, SUCCESS, release_widget_refs, resolve_theme_color, theme_hook, theme_widget,
+)
 from common.error_codes import ErrorCode
 from common.validators import MAX_DISPLAY_NAME_LENGTH, is_password
 
@@ -28,7 +30,8 @@ class ProfileView(tk.Frame):
         on_leave: Callable[[str, bool], None],
         on_profile_updated: Callable[[PlayerProfile], None] | None = None,
     ) -> None:
-        super().__init__(parent, bg=BACKGROUND)
+        super().__init__(parent)
+        theme_widget(self, bg="BACKGROUND")
         self._controller = controller
         self._family = font_family
         self._submit = submit
@@ -48,6 +51,7 @@ class ProfileView(tk.Frame):
         self.confirm_password_var = tk.StringVar(self)
 
         self.message = tk.StringVar(self)
+        self._feedback_kind = "MUTED"
 
         self._build()
         self.set_busy(False)
@@ -55,26 +59,36 @@ class ProfileView(tk.Frame):
     def _build(self) -> None:
         self.columnconfigure(0, weight=1)
 
-        header = tk.Frame(self, bg=BACKGROUND)
+        header = tk.Frame(self)
+        theme_widget(header, bg="BACKGROUND")
         header.grid(row=0, column=0, sticky="ew", pady=(0, 14))
-        tk.Label(
-            header, text="Hồ sơ cá nhân", bg=BACKGROUND, fg=TEXT,
+        hdr_lbl = tk.Label(
+            header, text="Hồ sơ cá nhân",
             font=(self._family, 22, "bold"), anchor="w",
-        ).pack(side="left", fill="x", expand=True)
+        )
+        theme_widget(hdr_lbl, bg="BACKGROUND", fg="TEXT")
+        hdr_lbl.pack(side="left", fill="x", expand=True)
         self.refresh_button = ttk.Button(
             header, text="Làm mới", style="Secondary.TButton", command=self.refresh,
         )
         self.refresh_button.pack(side="right")
 
-        info_card = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        info_card = tk.Frame(self, highlightthickness=1)
+        theme_widget(info_card, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
         info_card.grid(row=1, column=0, sticky="ew", pady=(0, 14))
-        info_body = tk.Frame(info_card, bg=SURFACE)
-        info_body.pack(fill="both", expand=True, padx=22, pady=18)
+        bar1 = tk.Frame(info_card, height=3)
+        theme_widget(bar1, bg="BLUE")
+        bar1.pack(fill="x")
+        info_body = tk.Frame(info_card)
+        theme_widget(info_body, bg="SURFACE")
+        info_body.pack(fill="both", expand=True, padx=22, pady=16)
 
-        tk.Label(
-            info_body, text="Thông tin tài khoản", bg=SURFACE, fg=TEXT,
+        info_hdr = tk.Label(
+            info_body, text="Thông tin tài khoản",
             font=(self._family, 12, "bold"), anchor="w",
-        ).pack(fill="x", pady=(0, 8))
+        )
+        theme_widget(info_hdr, bg="SURFACE", fg="TEXT")
+        info_hdr.pack(fill="x", pady=(0, 8))
 
         for label, var in (
             ("Tên đăng nhập", self.username_var),
@@ -82,23 +96,31 @@ class ProfileView(tk.Frame):
             ("Vai trò", self.role_var),
             ("Mã tài khoản", self.player_id_var),
         ):
-            row = tk.Frame(info_body, bg=SURFACE)
+            row = tk.Frame(info_body)
+            theme_widget(row, bg="SURFACE")
             row.pack(fill="x", pady=4)
-            tk.Label(
-                row, text=label, bg=SURFACE, fg=MUTED,
+            l_w = tk.Label(
+                row, text=label,
                 font=(self._family, 10, "bold"), width=20, anchor="w",
-            ).pack(side="left")
-            tk.Label(
-                row, textvariable=var, bg=SURFACE, fg=TEXT,
+            )
+            theme_widget(l_w, bg="SURFACE", fg="MUTED")
+            l_w.pack(side="left")
+            v_w = tk.Label(
+                row, textvariable=var,
                 font=(self._family, 11), anchor="w",
-            ).pack(side="left", fill="x", expand=True)
+            )
+            theme_widget(v_w, bg="SURFACE", fg="TEXT")
+            v_w.pack(side="left", fill="x", expand=True)
 
-        edit_row = tk.Frame(info_body, bg=SURFACE)
+        edit_row = tk.Frame(info_body)
+        theme_widget(edit_row, bg="SURFACE")
         edit_row.pack(fill="x", pady=(12, 0))
-        tk.Label(
-            edit_row, text="Đổi tên hiển thị", bg=SURFACE, fg=MUTED,
+        e_lbl = tk.Label(
+            edit_row, text="Đổi tên hiển thị",
             font=(self._family, 10, "bold"), width=20, anchor="w",
-        ).pack(side="left")
+        )
+        theme_widget(e_lbl, bg="SURFACE", fg="MUTED")
+        e_lbl.pack(side="left")
         self.display_name_entry = ttk.Entry(
             edit_row, textvariable=self.edit_display_name_var, style="Endpoint.TEntry",
         )
@@ -109,15 +131,22 @@ class ProfileView(tk.Frame):
         )
         self.save_profile_button.pack(side="right")
 
-        pw_card = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        pw_card = tk.Frame(self, highlightthickness=1)
+        theme_widget(pw_card, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
         pw_card.grid(row=2, column=0, sticky="ew")
-        pw_body = tk.Frame(pw_card, bg=SURFACE)
-        pw_body.pack(fill="both", expand=True, padx=22, pady=18)
+        bar2 = tk.Frame(pw_card, height=3)
+        theme_widget(bar2, bg="PURPLE")
+        bar2.pack(fill="x")
+        pw_body = tk.Frame(pw_card)
+        theme_widget(pw_body, bg="SURFACE")
+        pw_body.pack(fill="both", expand=True, padx=22, pady=16)
 
-        tk.Label(
-            pw_body, text="Đổi mật khẩu", bg=SURFACE, fg=TEXT,
+        pw_hdr = tk.Label(
+            pw_body, text="Đổi mật khẩu",
             font=(self._family, 12, "bold"), anchor="w",
-        ).pack(fill="x", pady=(0, 8))
+        )
+        theme_widget(pw_hdr, bg="SURFACE", fg="TEXT")
+        pw_hdr.pack(fill="x", pady=(0, 8))
 
         self._password_entries: list[ttk.Entry] = []
         for label, var in (
@@ -125,18 +154,22 @@ class ProfileView(tk.Frame):
             ("Mật khẩu mới", self.new_password_var),
             ("Xác nhận mật khẩu mới", self.confirm_password_var),
         ):
-            row = tk.Frame(pw_body, bg=SURFACE)
+            row = tk.Frame(pw_body)
+            theme_widget(row, bg="SURFACE")
             row.pack(fill="x", pady=5)
-            tk.Label(
-                row, text=label, bg=SURFACE, fg=MUTED,
+            p_lbl = tk.Label(
+                row, text=label,
                 font=(self._family, 10, "bold"), width=20, anchor="w",
-            ).pack(side="left")
+            )
+            theme_widget(p_lbl, bg="SURFACE", fg="MUTED")
+            p_lbl.pack(side="left")
             entry = ttk.Entry(row, textvariable=var, style="Endpoint.TEntry", show="•")
             entry.pack(side="left", fill="x", expand=True)
             self._password_entries.append(entry)
         self._password_entries[-1].bind("<Return>", lambda _: self._change_password())
 
-        pw_actions = tk.Frame(pw_body, bg=SURFACE)
+        pw_actions = tk.Frame(pw_body)
+        theme_widget(pw_actions, bg="SURFACE")
         pw_actions.pack(fill="x", pady=(10, 0))
         self.change_password_button = ttk.Button(
             pw_actions, text="Đổi mật khẩu", style="Secondary.TButton", command=self._change_password,
@@ -144,10 +177,19 @@ class ProfileView(tk.Frame):
         self.change_password_button.pack(side="right")
 
         self._feedback = tk.Label(
-            self, textvariable=self.message, bg=BACKGROUND, fg=MUTED,
+            self, textvariable=self.message,
             font=(self._family, 10), anchor="w",
         )
+        theme_widget(self._feedback, bg="BACKGROUND", fg="MUTED")
         self._feedback.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        theme_hook(self, "refresh_theme")
+
+    def refresh_theme(self) -> None:
+        self._feedback.configure(fg=resolve_theme_color(self._feedback_kind))
+
+    def destroy(self) -> None:
+        super().destroy()
+        release_widget_refs(self)
 
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
@@ -237,7 +279,8 @@ class ProfileView(tk.Frame):
 
     def _set_message(self, message: str, color: str = MUTED) -> None:
         self.message.set(message)
-        self._feedback.configure(fg=color)
+        self._feedback_kind = color
+        self._feedback.configure(fg=resolve_theme_color(color))
 
     def _failure(self, error: Exception) -> None:
         if isinstance(error, ConnectionError):

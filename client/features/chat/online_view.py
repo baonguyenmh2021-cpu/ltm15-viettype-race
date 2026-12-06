@@ -9,7 +9,10 @@ from tkinter import ttk
 from client.features.chat.controller import (
     ChatController, ChatError, OnlineUser, PrivateChatMessage,
 )
-from client.ui.theme import BACKGROUND, BLUE, BORDER, ERROR, MUTED, SUCCESS, SURFACE, TEXT
+from client.ui.theme import (
+    ERROR, MUTED, SUCCESS, configure_zebra_tags, release_widget_refs, resolve_theme_color,
+    theme_hook, theme_text_tag, theme_tree_tag, theme_widget,
+)
 from common.enums import ActivityState, Role
 from common.error_codes import ErrorCode
 
@@ -47,7 +50,8 @@ class OnlineChatView(tk.Frame):
         on_login_screen: Callable[[str], None],
         on_leave: Callable[[str, bool], None],
     ) -> None:
-        super().__init__(parent, bg=BACKGROUND)
+        super().__init__(parent)
+        theme_widget(self, bg="BACKGROUND")
         self._controller = controller
         self._identity_id = identity_id
         self._family = font_family
@@ -59,6 +63,7 @@ class OnlineChatView(tk.Frame):
         self._users: dict[str, OnlineUser] = {}
         self._selected_peer_id: str | None = None
         self._threads: dict[str, list[tuple[str, str, str, bool]]] = {}
+        self._feedback_kind = "MUTED"
 
         self.peer_header_var = tk.StringVar(self, value="Chọn một người chơi bên trái để nhắn tin riêng")
         self.count_var = tk.StringVar(self, value="0 người đang trực tuyến")
@@ -73,37 +78,47 @@ class OnlineChatView(tk.Frame):
         self.columnconfigure(1, weight=6, uniform="online_cols")
         self.rowconfigure(1, weight=1)
 
-        header = tk.Frame(self, bg=BACKGROUND)
+        header = tk.Frame(self)
+        theme_widget(header, bg="BACKGROUND")
         header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 12))
-        tk.Label(
-            header, text="Trực tuyến & Chat riêng", bg=BACKGROUND, fg=TEXT,
+        hdr_lbl = tk.Label(
+            header, text="Trực tuyến & Chat riêng",
             font=(self._family, 22, "bold"), anchor="w",
-        ).pack(side="left", fill="x", expand=True)
-        tk.Label(
-            header, textvariable=self.count_var, bg=BACKGROUND, fg=MUTED,
+        )
+        theme_widget(hdr_lbl, bg="BACKGROUND", fg="TEXT")
+        hdr_lbl.pack(side="left", fill="x", expand=True)
+        cnt_lbl = tk.Label(
+            header, textvariable=self.count_var,
             font=(self._family, 10),
-        ).pack(side="left", padx=(0, 12))
+        )
+        theme_widget(cnt_lbl, bg="BACKGROUND", fg="MUTED")
+        cnt_lbl.pack(side="left", padx=(0, 12))
         self.refresh_button = ttk.Button(
             header, text="Làm mới", style="Secondary.TButton", command=self.refresh,
         )
         self.refresh_button.pack(side="right")
 
-        left_card = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        left_card = tk.Frame(self, highlightthickness=1)
+        theme_widget(left_card, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
         left_card.grid(row=1, column=0, sticky="nsew", padx=(0, 12))
-        left_body = tk.Frame(left_card, bg=SURFACE)
+        left_body = tk.Frame(left_card)
+        theme_widget(left_body, bg="SURFACE")
         left_body.pack(fill="both", expand=True, padx=16, pady=14)
 
-        tk.Label(
-            left_body, text="Người chơi đang trực tuyến", bg=SURFACE, fg=TEXT,
+        left_title = tk.Label(
+            left_body, text="Người chơi đang trực tuyến",
             font=(self._family, 12, "bold"), anchor="w",
-        ).pack(fill="x", pady=(0, 8))
+        )
+        theme_widget(left_title, bg="SURFACE", fg="TEXT")
+        left_title.pack(fill="x", pady=(0, 8))
 
         cols = (
             ("name", "Tên", 150, True),
             ("role", "Loại", 80, False),
             ("activity", "Trạng thái", 95, False),
         )
-        table_box = tk.Frame(left_body, bg=SURFACE)
+        table_box = tk.Frame(left_body)
+        theme_widget(table_box, bg="SURFACE")
         table_box.pack(fill="both", expand=True)
         self.user_table = ttk.Treeview(
             table_box,
@@ -115,24 +130,30 @@ class OnlineChatView(tk.Frame):
         for key, label, width, stretch in cols:
             self.user_table.heading(key, text=label, anchor="w")
             self.user_table.column(key, width=width, minwidth=width, stretch=stretch)
-        self.user_table.tag_configure("self", foreground=BLUE)
+        configure_zebra_tags(self.user_table)
+        theme_tree_tag(self.user_table, "self", foreground="BLUE", background="BLUE_SOFT")
         scrollbar = ttk.Scrollbar(table_box, orient="vertical", command=self.user_table.yview)
         self.user_table.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         self.user_table.pack(side="left", fill="both", expand=True)
         self.user_table.bind("<<TreeviewSelect>>", self._on_peer_selected)
 
-        right_card = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        right_card = tk.Frame(self, highlightthickness=1)
+        theme_widget(right_card, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
         right_card.grid(row=1, column=1, sticky="nsew")
-        right_body = tk.Frame(right_card, bg=SURFACE)
+        right_body = tk.Frame(right_card)
+        theme_widget(right_body, bg="SURFACE")
         right_body.pack(fill="both", expand=True, padx=16, pady=14)
 
-        tk.Label(
-            right_body, textvariable=self.peer_header_var, bg=SURFACE, fg=TEXT,
+        peer_lbl = tk.Label(
+            right_body, textvariable=self.peer_header_var,
             font=(self._family, 12, "bold"), anchor="w",
-        ).pack(fill="x", pady=(0, 8))
+        )
+        theme_widget(peer_lbl, bg="SURFACE", fg="TEXT")
+        peer_lbl.pack(fill="x", pady=(0, 8))
 
-        input_row = tk.Frame(right_body, bg=SURFACE)
+        input_row = tk.Frame(right_body)
+        theme_widget(input_row, bg="SURFACE")
         input_row.pack(side="bottom", fill="x", pady=(8, 0))
         self.chat_entry = ttk.Entry(input_row, textvariable=self.draft_var, style="Endpoint.TEntry")
         self.chat_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
@@ -142,32 +163,41 @@ class OnlineChatView(tk.Frame):
         )
         self.send_button.pack(side="right")
 
-        log_box = tk.Frame(right_body, bg=BACKGROUND, highlightbackground=BORDER, highlightthickness=1)
+        log_box = tk.Frame(right_body, highlightthickness=1)
+        theme_widget(log_box, bg="SURFACE_ALT", highlightbackground="BORDER", highlightcolor="BORDER")
         log_box.pack(fill="both", expand=True)
         self.chat_log = tk.Text(
             log_box,
             wrap="word",
-            bg=BACKGROUND,
-            fg=TEXT,
             font=(self._family, 10),
             relief="flat",
             padx=10,
             pady=8,
             state="disabled",
         )
+        theme_widget(self.chat_log, bg="SURFACE_ALT", fg="TEXT", insertbackground="TEXT")
         log_scroll = ttk.Scrollbar(log_box, orient="vertical", command=self.chat_log.yview)
         self.chat_log.configure(yscrollcommand=log_scroll.set)
-        self.chat_log.tag_configure("self", foreground=BLUE)
-        self.chat_log.tag_configure("peer", foreground=TEXT)
-        self.chat_log.tag_configure("time", foreground=MUTED)
+        theme_text_tag(self.chat_log, "self", foreground="BLUE")
+        theme_text_tag(self.chat_log, "peer", foreground="TEXT")
+        theme_text_tag(self.chat_log, "time", foreground="MUTED")
         log_scroll.pack(side="right", fill="y")
         self.chat_log.pack(side="left", fill="both", expand=True)
 
         self._feedback = tk.Label(
-            self, textvariable=self.message, bg=BACKGROUND, fg=MUTED,
+            self, textvariable=self.message,
             font=(self._family, 10), anchor="w",
         )
+        theme_widget(self._feedback, bg="BACKGROUND", fg="MUTED")
         self._feedback.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        theme_hook(self, "refresh_theme")
+
+    def refresh_theme(self) -> None:
+        self._feedback.configure(fg=resolve_theme_color(self._feedback_kind))
+
+    def destroy(self) -> None:
+        super().destroy()
+        release_widget_refs(self)
 
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
@@ -196,10 +226,11 @@ class OnlineChatView(tk.Frame):
         self.count_var.set(f"{len(users)} người đang trực tuyến")
         selected = self._selected_peer_id
         self.user_table.delete(*self.user_table.get_children())
-        for user in users:
+        for idx, user in enumerate(users):
             is_self = user.session_id == self._identity_id
             label = f"{user.name} (Bạn)" if is_self else user.name
-            tags = ("self",) if is_self else ()
+            row_tag = "even" if idx % 2 else "odd"
+            tags = ("self",) if is_self else (row_tag,)
             self.user_table.insert(
                 "", "end", iid=user.session_id,
                 values=(label, _ROLE_LABELS[user.role], _ACTIVITY_LABELS[user.activity]),
@@ -278,7 +309,8 @@ class OnlineChatView(tk.Frame):
 
     def _set_message(self, message: str, color: str = MUTED) -> None:
         self.message.set(message)
-        self._feedback.configure(fg=color)
+        self._feedback_kind = color
+        self._feedback.configure(fg=resolve_theme_color(color))
 
     def _failure(self, error: Exception) -> None:
         if isinstance(error, ConnectionError):

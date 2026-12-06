@@ -12,7 +12,10 @@ from client.features.practice.controller import (
     PracticeController, PracticeError, PracticeFinishResult, PracticeHistoryPage, PracticeStarted,
 )
 from client.features.race.typing_engine import TypingEngine, TypingSnapshot
-from client.ui.theme import BACKGROUND, BLUE, BORDER, ERROR, MUTED, SUCCESS, SURFACE, TEXT
+from client.ui.theme import (
+    ERROR, MUTED, SUCCESS, configure_zebra_tags, get_palette, release_widget_refs,
+    resolve_theme_color, theme_hook, theme_text_tag, theme_widget,
+)
 from common.commands import ServerMessage
 from common.enums import Difficulty, Role
 from common.error_codes import ErrorCode
@@ -51,7 +54,8 @@ class PracticeView(tk.Frame):
         on_leave: Callable[[str, bool], None],
         on_active_changed: Callable[[bool], None] | None = None,
     ) -> None:
-        super().__init__(parent, bg=BACKGROUND)
+        super().__init__(parent)
+        theme_widget(self, bg="BACKGROUND")
         self._controller = controller
         self._role = role
         self._family = font_family
@@ -73,6 +77,8 @@ class PracticeView(tk.Frame):
         self._timer_after_id: str | None = None
         self._eval_scheduled = False
         self._history_page: PracticeHistoryPage | None = None
+        self._banner_tone = "BLUE"
+        self._feedback_kind = "MUTED"
 
         self.difficulty_var = tk.StringVar(self, value="Dễ (EASY)")
         self.status_banner = tk.StringVar(self, value="Chọn độ khó và bấm Bắt đầu luyện tập")
@@ -95,12 +101,15 @@ class PracticeView(tk.Frame):
         if self._role is Role.PLAYER:
             self.rowconfigure(3, weight=1)
 
-        header = tk.Frame(self, bg=BACKGROUND)
+        header = tk.Frame(self)
+        theme_widget(header, bg="BACKGROUND")
         header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        tk.Label(
-            header, text="Luyện tập cá nhân", bg=BACKGROUND, fg=TEXT,
+        hdr_lbl = tk.Label(
+            header, text="Luyện tập cá nhân",
             font=(self._family, 22, "bold"), anchor="w",
-        ).pack(side="left", fill="x", expand=True)
+        )
+        theme_widget(hdr_lbl, bg="BACKGROUND", fg="TEXT")
+        hdr_lbl.pack(side="left", fill="x", expand=True)
         self.difficulty_picker = ttk.Combobox(
             header,
             textvariable=self.difficulty_var,
@@ -118,60 +127,81 @@ class PracticeView(tk.Frame):
         )
         self.cancel_button.pack(side="left")
 
-        banner = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        banner = tk.Frame(self, highlightthickness=1)
+        theme_widget(banner, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
         banner.grid(row=1, column=0, sticky="ew", pady=(0, 10))
-        banner_body = tk.Frame(banner, bg=SURFACE)
-        banner_body.pack(fill="x", padx=18, pady=10)
-        left_info = tk.Frame(banner_body, bg=SURFACE)
+        self._banner_accent = tk.Frame(banner, width=5)
+        theme_widget(self._banner_accent, bg="BLUE")
+        self._banner_accent.pack(side="left", fill="y")
+        banner_body = tk.Frame(banner)
+        theme_widget(banner_body, bg="SURFACE")
+        banner_body.pack(side="left", fill="both", expand=True, padx=18, pady=10)
+        left_info = tk.Frame(banner_body)
+        theme_widget(left_info, bg="SURFACE")
         left_info.pack(side="left", fill="x", expand=True)
         self._banner_label = tk.Label(
-            left_info, textvariable=self.status_banner, bg=SURFACE, fg=BLUE,
+            left_info, textvariable=self.status_banner,
             font=(self._family, 14, "bold"), anchor="w",
         )
+        theme_widget(self._banner_label, bg="SURFACE", fg="BLUE")
         self._banner_label.pack(fill="x")
-        tk.Label(
-            left_info, textvariable=self.metrics_var, bg=SURFACE, fg=MUTED,
-            font=(self._family, 10), anchor="w",
-        ).pack(fill="x", pady=(2, 0))
-        self._timer_widget = tk.Label(
-            banner_body, textvariable=self.timer_label, bg=SURFACE, fg=BLUE,
-            font=(self._family, 20, "bold"), anchor="e",
+        metrics_lbl = tk.Label(
+            left_info, textvariable=self.metrics_var,
+            font=(self._family, 10, "bold"), anchor="w",
         )
-        self._timer_widget.pack(side="right")
+        theme_widget(metrics_lbl, bg="SURFACE", fg="MUTED")
+        metrics_lbl.pack(fill="x", pady=(3, 0))
+        self._timer_chip = tk.Frame(banner_body, highlightthickness=1)
+        theme_widget(self._timer_chip, bg="BLUE_SOFT", highlightbackground="BLUE_LIGHT", highlightcolor="BLUE_LIGHT")
+        self._timer_chip.pack(side="right", padx=(12, 0))
+        self._timer_widget = tk.Label(
+            self._timer_chip, textvariable=self.timer_label,
+            font=(self._family, 18, "bold"), padx=14, pady=5, anchor="center",
+        )
+        theme_widget(self._timer_widget, bg="BLUE_SOFT", fg="BLUE")
+        self._timer_widget.pack()
 
-        arena = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        arena = tk.Frame(self, highlightthickness=1)
+        theme_widget(arena, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
         arena.grid(row=2, column=0, sticky="nsew", pady=(0, 10))
-        arena_body = tk.Frame(arena, bg=SURFACE)
+        arena_body = tk.Frame(arena)
+        theme_widget(arena_body, bg="SURFACE")
         arena_body.pack(fill="both", expand=True, padx=18, pady=12)
 
         self.passage_title = tk.StringVar(self, value="Đoạn văn luyện tập")
-        tk.Label(
-            arena_body, textvariable=self.passage_title, bg=SURFACE, fg=TEXT,
+        p_lbl = tk.Label(
+            arena_body, textvariable=self.passage_title,
             font=(self._family, 10, "bold"), anchor="w",
-        ).pack(fill="x", pady=(0, 4))
-        self.target_text = tk.Text(
-            arena_body, height=3, wrap="word", bg=BACKGROUND, fg=MUTED,
-            font=(self._family, 13), relief="flat", padx=12, pady=6,
-            highlightbackground=BORDER, highlightthickness=1,
         )
-        self.target_text.tag_configure("correct", foreground=SUCCESS, background="#DCFCE7")
-        self.target_text.tag_configure("wrong", foreground=ERROR, background="#FEE2E2")
-        self.target_text.tag_configure("pending", foreground=MUTED, background=BACKGROUND)
+        theme_widget(p_lbl, bg="SURFACE", fg="TEXT")
+        p_lbl.pack(fill="x", pady=(0, 4))
+        self.target_text = tk.Text(
+            arena_body, height=3, wrap="word",
+            font=(self._family, 13), relief="flat", padx=14, pady=8,
+            highlightthickness=1,
+        )
+        theme_widget(self.target_text, bg="SURFACE_ALT", fg="MUTED", highlightbackground="BORDER", highlightcolor="BORDER")
+        theme_text_tag(self.target_text, "correct", foreground="SUCCESS", background="SUCCESS_BG")
+        theme_text_tag(self.target_text, "wrong", foreground="ERROR", background="ERROR_BG")
+        theme_text_tag(self.target_text, "pending", foreground="MUTED", background="SURFACE_ALT")
         self.target_text.configure(state="disabled")
         self.target_text.pack(fill="x", pady=(0, 8))
 
         self._hint_label = tk.Label(
-            arena_body, textvariable=self.hint_var, bg=SURFACE, fg=MUTED,
+            arena_body, textvariable=self.hint_var,
             font=(self._family, 10), anchor="w",
         )
+        theme_widget(self._hint_label, bg="SURFACE", fg="MUTED")
         self._hint_label.pack(fill="x", pady=(0, 4))
 
-        action_row = tk.Frame(arena_body, bg=SURFACE)
+        action_row = tk.Frame(arena_body)
+        theme_widget(action_row, bg="SURFACE")
         action_row.pack(side="bottom", fill="x", pady=(8, 0))
         self._feedback = tk.Label(
-            action_row, textvariable=self.message, bg=SURFACE, fg=MUTED,
+            action_row, textvariable=self.message,
             font=(self._family, 10), anchor="w",
         )
+        theme_widget(self._feedback, bg="SURFACE", fg="MUTED")
         self._feedback.pack(side="left", fill="x", expand=True)
         self.finish_button = ttk.Button(
             action_row, text="Hoàn thành", style="Connect.TButton",
@@ -180,9 +210,13 @@ class PracticeView(tk.Frame):
         self.finish_button.pack(side="right")
 
         self.typing_input = tk.Text(
-            arena_body, height=3, wrap="word", bg=SURFACE, fg=TEXT,
+            arena_body, height=3, wrap="word",
             font=(self._family, 13), relief="flat", padx=12, pady=6,
-            highlightbackground=BORDER, highlightthickness=1,
+            highlightthickness=1,
+        )
+        theme_widget(
+            self.typing_input, bg="SURFACE", fg="TEXT", insertbackground="TEXT",
+            highlightbackground="BORDER", highlightcolor="BLUE",
         )
         self.typing_input.configure(state="disabled")
         self.typing_input.pack(fill="both", expand=True)
@@ -193,17 +227,22 @@ class PracticeView(tk.Frame):
             self.typing_input.bind(sequence, self._block_paste)
 
         if self._role is Role.PLAYER:
-            hist_card = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+            hist_card = tk.Frame(self, highlightthickness=1)
+            theme_widget(hist_card, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
             hist_card.grid(row=3, column=0, sticky="nsew")
-            hist_body = tk.Frame(hist_card, bg=SURFACE)
+            hist_body = tk.Frame(hist_card)
+            theme_widget(hist_body, bg="SURFACE")
             hist_body.pack(fill="both", expand=True, padx=18, pady=10)
 
-            hist_hdr = tk.Frame(hist_body, bg=SURFACE)
+            hist_hdr = tk.Frame(hist_body)
+            theme_widget(hist_hdr, bg="SURFACE")
             hist_hdr.pack(fill="x", pady=(0, 6))
-            tk.Label(
-                hist_hdr, text="Lịch sử luyện tập cá nhân", bg=SURFACE, fg=TEXT,
+            h_lbl = tk.Label(
+                hist_hdr, text="Lịch sử luyện tập cá nhân",
                 font=(self._family, 11, "bold"), anchor="w",
-            ).pack(side="left")
+            )
+            theme_widget(h_lbl, bg="SURFACE", fg="TEXT")
+            h_lbl.pack(side="left")
             self.refresh_history_button = ttk.Button(
                 hist_hdr, text="Làm mới", style="Secondary.TButton", command=self.refresh,
             )
@@ -217,7 +256,8 @@ class PracticeView(tk.Frame):
                 ("accuracy", "Chính xác", 85, False),
                 ("duration", "Thời gian gõ", 95, False),
             )
-            table_box = tk.Frame(hist_body, bg=SURFACE)
+            table_box = tk.Frame(hist_body)
+            theme_widget(table_box, bg="SURFACE")
             table_box.pack(fill="both", expand=True)
             self.history_table = ttk.Treeview(
                 table_box,
@@ -227,6 +267,7 @@ class PracticeView(tk.Frame):
                 selectmode="none",
                 height=4,
             )
+            configure_zebra_tags(self.history_table)
             for key, label, width, stretch in cols:
                 self.history_table.heading(key, text=label, anchor="w")
                 self.history_table.column(key, width=width, minwidth=width, stretch=stretch)
@@ -235,7 +276,8 @@ class PracticeView(tk.Frame):
             scrollbar.pack(side="right", fill="y")
             self.history_table.pack(side="left", fill="both", expand=True)
 
-            hist_footer = tk.Frame(hist_body, bg=SURFACE)
+            hist_footer = tk.Frame(hist_body)
+            theme_widget(hist_footer, bg="SURFACE")
             hist_footer.pack(fill="x", pady=(6, 0))
             self.next_button = ttk.Button(
                 hist_footer, text="Trang sau", style="Secondary.TButton",
@@ -247,10 +289,37 @@ class PracticeView(tk.Frame):
                 command=lambda: self._load_history(self._history_page.page - 1) if self._history_page else None,
             )
             self.previous_button.pack(side="right", padx=(8, 6))
-            tk.Label(
-                hist_footer, textvariable=self.history_page_label, bg=SURFACE, fg=MUTED,
+            pg_lbl = tk.Label(
+                hist_footer, textvariable=self.history_page_label,
                 font=(self._family, 9),
-            ).pack(side="left")
+            )
+            theme_widget(pg_lbl, bg="SURFACE", fg="MUTED")
+            pg_lbl.pack(side="left")
+        theme_hook(self, "refresh_theme")
+
+    def refresh_theme(self) -> None:
+        p = get_palette()
+        if self._banner_tone == "SUCCESS":
+            self._banner_label.configure(fg=p.SUCCESS)
+            self._banner_accent.configure(bg=p.SUCCESS)
+            self._timer_chip.configure(bg=p.SUCCESS_BG, highlightbackground=p.SUCCESS_BORDER)
+            self._timer_widget.configure(fg=p.SUCCESS, bg=p.SUCCESS_BG)
+        elif self._banner_tone == "ERROR":
+            self._banner_label.configure(fg=p.ERROR)
+            self._banner_accent.configure(bg=p.ERROR)
+            self._timer_chip.configure(bg=p.ERROR_BG, highlightbackground=p.ERROR_BORDER)
+            self._timer_widget.configure(fg=p.ERROR, bg=p.ERROR_BG)
+        else:
+            self._banner_label.configure(fg=p.BLUE)
+            self._banner_accent.configure(bg=p.BLUE)
+            self._timer_chip.configure(bg=p.BLUE_SOFT, highlightbackground=p.BLUE_LIGHT)
+            self._timer_widget.configure(fg=p.BLUE, bg=p.BLUE_SOFT)
+        if self.is_active and self._started:
+            self.typing_input.configure(highlightbackground=p.BLUE, highlightcolor=p.BLUE, highlightthickness=2)
+        else:
+            self.typing_input.configure(highlightbackground=p.BORDER, highlightcolor=p.BLUE, highlightthickness=1)
+        self._hint_label.configure(fg=p.SUCCESS if self._can_finish else p.MUTED)
+        self._feedback.configure(fg=resolve_theme_color(self._feedback_kind))
 
     def refresh(self) -> None:
         if self._role is Role.PLAYER and not self.is_active:
@@ -264,7 +333,8 @@ class PracticeView(tk.Frame):
         def display(result: PracticeHistoryPage) -> None:
             self._history_page = result
             self.history_table.delete(*self.history_table.get_children())
-            for entry in result.entries:
+            for idx, entry in enumerate(result.entries):
+                row_tag = "even" if idx % 2 else "odd"
                 self.history_table.insert(
                     "", "end",
                     values=(
@@ -275,6 +345,7 @@ class PracticeView(tk.Frame):
                         f"{entry.accuracy:.1f}%",
                         f"{entry.duration_ms / 1000:.2f}s",
                     ),
+                    tags=(row_tag,),
                 )
             self.history_page_label.set(f"Trang {result.page} · {result.total} lượt")
             self._sync_controls()
@@ -341,25 +412,24 @@ class PracticeView(tk.Frame):
             self.target_text.configure(state="disabled")
             self.metrics_var.set(f"Tạm tính: 0.0 WPM · 100.0% · 0/{self._typing.target_length}")
             self.hint_var.set("Đang đếm ngược. Ô nhập sẽ tự mở khi có hiệu lệnh GO.")
-            self._hint_label.configure(fg=MUTED)
+            self._hint_label.configure(fg=get_palette().MUTED)
         elif event.command is ServerMessage.PRACTICE_COUNTDOWN:
             if not self._started and not self._finished:
                 seconds = int(body["seconds"])
+                self._banner_tone = "BLUE"
                 self.status_banner.set(f"Chuẩn bị luyện tập: {seconds}")
                 self.timer_label.set(f"{seconds}s")
-                self._banner_label.configure(fg=BLUE)
-                self._timer_widget.configure(fg=BLUE)
+                self.refresh_theme()
         elif event.command is ServerMessage.PRACTICE_GO:
             if not self._finished:
                 self._started = True
+                self._banner_tone = "SUCCESS"
                 now = time.monotonic()
                 self._go_monotonic = now
                 self._deadline_monotonic = now + max(0, int(body["time_limit"]))
                 self.status_banner.set("GO! Bắt đầu gõ")
                 self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
-                self._hint_label.configure(fg=MUTED)
-                self._banner_label.configure(fg=SUCCESS)
-                self._timer_widget.configure(fg=SUCCESS)
+                self.refresh_theme()
                 self._sync_controls()
                 self.typing_input.focus_set()
                 self._tick_timer()
@@ -402,20 +472,21 @@ class PracticeView(tk.Frame):
             f"Tạm tính: {snap.temp_wpm:.1f} WPM · {snap.temp_accuracy:.1f}%"
             f" · {snap.typed_length}/{snap.target_length}"
         )
+        p = get_palette()
         if snap.typed_length > snap.target_length:
             self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
-            self._hint_label.configure(fg=MUTED)
+            self._hint_label.configure(fg=p.MUTED)
             self._set_message(
                 f"Đã nhập dư {snap.typed_length - snap.target_length} ký tự. Hãy xóa bớt trước khi Hoàn thành.",
                 ERROR,
             )
         elif snap.can_finish:
             self.hint_var.set("Đã gõ đủ ký tự! Bấm nút Hoàn thành (hoặc Ctrl+Enter) để xem kết quả.")
-            self._hint_label.configure(fg=SUCCESS)
+            self._hint_label.configure(fg=p.SUCCESS)
             self._set_message("")
         else:
             self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
-            self._hint_label.configure(fg=MUTED)
+            self._hint_label.configure(fg=p.MUTED)
             self._set_message("")
         self._sync_controls()
 
@@ -486,10 +557,10 @@ class PracticeView(tk.Frame):
         self._typing = None
         self._go_monotonic = None
         self._deadline_monotonic = None
+        self._banner_tone = "BLUE"
         self.timer_label.set("3s")
         self.status_banner.set("Đang chuẩn bị…")
-        self._banner_label.configure(fg=BLUE)
-        self._timer_widget.configure(fg=BLUE)
+        self.refresh_theme()
         self.typing_input.configure(state="normal")
         self.typing_input.delete("1.0", "end")
         self.typing_input.configure(state="disabled")
@@ -503,10 +574,11 @@ class PracticeView(tk.Frame):
         self._practice_id = None
         self._controller.clear_events()
         self.status_banner.set(status)
-        self._banner_label.configure(fg=color)
+        self._banner_tone = "SUCCESS" if color == SUCCESS else ("ERROR" if color == ERROR else "BLUE")
         self.timer_label.set("—")
         self.hint_var.set(hint)
-        self._hint_label.configure(fg=MUTED)
+        self.refresh_theme()
+        self._banner_label.configure(fg=resolve_theme_color(color))
         if self._on_active_changed is not None:
             self._on_active_changed(False)
         self._sync_controls()
@@ -522,8 +594,10 @@ class PracticeView(tk.Frame):
         self.start_button.configure(state="disabled" if (self._busy or active) else "normal")
         self.cancel_button.configure(state="normal" if (active and not self._busy and not self._submitting_finish) else "disabled")
         self.typing_input.configure(state="normal" if can_type else "disabled")
+        can_finish = can_type and self._can_finish and not self._busy
         self.finish_button.configure(
-            state="normal" if (can_type and self._can_finish and not self._busy) else "disabled"
+            state="normal" if can_finish else "disabled",
+            style="Success.TButton" if can_finish else "Connect.TButton",
         )
         if self._role is Role.PLAYER:
             self.refresh_history_button.configure(state="disabled" if (self._busy or active) else "normal")
@@ -536,6 +610,7 @@ class PracticeView(tk.Frame):
     def destroy(self) -> None:
         self._cancel_timer()
         super().destroy()
+        release_widget_refs(self)
 
     def _cancel_timer(self) -> None:
         if self._timer_after_id is not None:
@@ -553,7 +628,8 @@ class PracticeView(tk.Frame):
 
     def _set_message(self, message: str, color: str = MUTED) -> None:
         self.message.set(message)
-        self._feedback.configure(fg=color)
+        self._feedback_kind = color
+        self._feedback.configure(fg=resolve_theme_color(color))
 
     def _failure(self, error: Exception) -> None:
         if isinstance(error, ConnectionError):

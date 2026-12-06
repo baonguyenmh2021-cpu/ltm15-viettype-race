@@ -8,7 +8,10 @@ from tkinter import simpledialog, ttk
 from client.features.auth.controller import AuthError
 from client.features.lobby.controller import LobbyController, LobbyError, RoomPage
 from client.features.room.view import CreateRoomDialog
-from client.ui.theme import BORDER, ERROR, MUTED, SURFACE, TEXT
+from client.ui.theme import (
+    ERROR, MUTED, configure_zebra_tags, release_widget_refs, resolve_theme_color, theme_tree_tag,
+    theme_widget,
+)
 from common.enums import Difficulty, RoomState, RoomType
 from common.error_codes import ErrorCode
 from common.models import RoomSnapshot
@@ -32,7 +35,8 @@ class LobbyView(tk.Frame):
         submit: Callable, logout: Callable[[], None], on_login_screen: Callable[[str], None],
         on_leave: Callable[[str, bool], None], on_room: Callable[[RoomSnapshot], None],
     ) -> None:
-        super().__init__(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        super().__init__(parent, highlightthickness=1)
+        theme_widget(self, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
         self._controller = controller
         self._family = font_family
         self._submit = submit
@@ -53,50 +57,71 @@ class LobbyView(tk.Frame):
         self.set_busy(False)
 
     def _label(self, parent: tk.Frame, text: str = "", *, title: bool = False, **options) -> tk.Label:
-        return tk.Label(parent, text=text, bg=SURFACE, fg=TEXT if title else MUTED, anchor="w",
-                        font=(self._family, 22, "bold") if title else (self._family, 10), **options)
+        lbl = tk.Label(parent, text=text, anchor="w",
+                       font=(self._family, 22, "bold") if title else (self._family, 10), **options)
+        theme_widget(lbl, bg="SURFACE", fg="TEXT" if title else "MUTED")
+        return lbl
 
     def _build(self) -> None:
-        content = tk.Frame(self, bg=SURFACE)
+        content = tk.Frame(self)
+        theme_widget(content, bg="SURFACE")
         content.pack(fill="both", expand=True, padx=24, pady=20)
-        header = tk.Frame(content, bg=SURFACE)
+        header = tk.Frame(content)
+        theme_widget(header, bg="SURFACE")
         header.pack(fill="x")
-        heading = tk.Frame(header, bg=SURFACE)
+        heading = tk.Frame(header)
+        theme_widget(heading, bg="SURFACE")
         heading.pack(side="left", fill="x", expand=True)
         self._label(heading, "Sảnh chờ", title=True).pack(fill="x")
-        self._label(heading, textvariable=self._subtitle_var).pack(fill="x")
+        self._label(heading, textvariable=self._subtitle_var).pack(fill="x", pady=(2, 0))
+        # SidebarNav already provides Logout/Switch-Server; keep these bound safely for state sync.
         self.logout_button = ttk.Button(header, text="Đăng xuất", style="Secondary.TButton",
                                         command=self._sign_out)
-        self.logout_button.pack(side="right", padx=(8, 0))
         self.leave_button = ttk.Button(header, text="Đổi máy chủ", style="Secondary.TButton",
                                        command=lambda: self._on_leave("Đã ngắt kết nối", False))
-        self.leave_button.pack(side="right")
+        self.create_button = ttk.Button(header, text="＋  Tạo phòng", style="Connect.TButton",
+                                        command=self._create_room)
+        self.create_button.pack(side="right", anchor="center")
 
-        filters = tk.Frame(content, bg=SURFACE)
-        filters.pack(fill="x", pady=(18, 10))
-        self._label(filters, "Tên phòng").pack(side="left")
+        filter_card = tk.Frame(content, highlightthickness=1)
+        theme_widget(filter_card, bg="SURFACE_ALT", highlightbackground="BORDER", highlightcolor="BORDER")
+        filter_card.pack(fill="x", pady=(16, 12))
+        filters = tk.Frame(filter_card)
+        theme_widget(filters, bg="SURFACE_ALT")
+        filters.pack(fill="x", padx=12, pady=10)
+        lbl_name = tk.Label(filters, text="Tên phòng", font=(self._family, 10, "bold"))
+        theme_widget(lbl_name, bg="SURFACE_ALT", fg="MUTED")
+        lbl_name.pack(side="left")
         self.search_entry = ttk.Entry(filters, textvariable=self.search, style="Endpoint.TEntry")
-        self.search_entry.pack(side="left", fill="x", expand=True, padx=(8, 16))
+        self.search_entry.pack(side="left", fill="x", expand=True, padx=(8, 14))
         self.search_entry.bind("<Return>", lambda _: self.refresh())
-        self._label(filters, "Độ khó").pack(side="left")
+        lbl_diff = tk.Label(filters, text="Độ khó", font=(self._family, 10, "bold"))
+        theme_widget(lbl_diff, bg="SURFACE_ALT", fg="MUTED")
+        lbl_diff.pack(side="left")
         self.difficulty_picker = ttk.Combobox(
             filters, textvariable=self.difficulty, values=tuple(_DIFFICULTY_OPTIONS), width=10,
         )
         self.difficulty_picker.pack(side="left", padx=(8, 12))
         self.difficulty_picker.bind("<<ComboboxSelected>>", lambda _: self.refresh())
-        self.refresh_button = ttk.Button(filters, text="Làm mới", style="Connect.TButton",
+        self.refresh_button = ttk.Button(filters, text="↻  Làm mới", style="Secondary.TButton",
                                          command=self.refresh)
         self.refresh_button.pack(side="right")
 
-        table = tk.Frame(content, bg=SURFACE)
+        table = tk.Frame(content)
+        theme_widget(table, bg="SURFACE")
         table.pack(fill="both", expand=True)
         columns = (
-            ("name", "Tên phòng", 230), ("type", "Loại phòng", 100),
-            ("difficulty", "Độ khó", 80), ("state", "Trạng thái", 104),
-            ("players", "Người chơi", 84),
+            ("name", "Tên phòng", 230), ("type", "Loại phòng", 105),
+            ("difficulty", "Độ khó", 85), ("state", "Trạng thái", 110),
+            ("players", "Người chơi", 90),
         )
         self.room_list = ttk.Treeview(table, columns=[column[0] for column in columns],
                                      show="headings", style="Servers.Treeview", selectmode="browse")
+        configure_zebra_tags(self.room_list)
+        theme_tree_tag(self.room_list, "waiting", foreground="SUCCESS")
+        theme_tree_tag(self.room_list, "countdown", foreground="WARNING")
+        theme_tree_tag(self.room_list, "racing", foreground="BLUE")
+        theme_tree_tag(self.room_list, "finished", foreground="MUTED")
         for key, label, width in columns:
             self.room_list.heading(key, text=label, anchor="w")
             self.room_list.column(key, width=width, minwidth=width, stretch=key == "name")
@@ -104,13 +129,12 @@ class LobbyView(tk.Frame):
         scrollbar.pack(side="right", fill="y")
         self.room_list.configure(yscrollcommand=scrollbar.set)
         self.room_list.pack(side="left", fill="both", expand=True)
+        self.room_list.bind("<Double-1>", lambda _: self._join_room())
 
-        footer = tk.Frame(content, bg=SURFACE)
-        footer.pack(fill="x", pady=(10, 0))
-        self.create_button = ttk.Button(footer, text="Tạo phòng", style="Connect.TButton",
-                                        command=self._create_room)
-        self.create_button.pack(side="left", padx=(0, 8))
-        self.join_button = ttk.Button(footer, text="Tham gia", style="Secondary.TButton",
+        footer = tk.Frame(content)
+        theme_widget(footer, bg="SURFACE")
+        footer.pack(fill="x", pady=(12, 0))
+        self.join_button = ttk.Button(footer, text="Tham gia phòng", style="Connect.TButton",
                                       command=self._join_room)
         self.join_button.pack(side="left", padx=(0, 12))
         self.room_list.bind("<<TreeviewSelect>>", lambda _: self.set_busy(self._busy))
@@ -190,11 +214,13 @@ class LobbyView(tk.Frame):
         def display(result: RoomPage) -> None:
             self._page, self._search, self._difficulty = result, search, difficulty
             self.room_list.delete(*self.room_list.get_children())
-            for room in result.rooms:
+            for idx, room in enumerate(result.rooms):
+                row_tag = "even" if idx % 2 else "odd"
+                state_tag = room.state.value.lower()
                 self.room_list.insert("", "end", iid=room.room_id, values=(
                     room.room_name, _ROOM_TYPES[room.room_type], _DIFFICULTIES[room.difficulty],
                     _STATES[room.state], f"{room.player_count}/{room.capacity}",
-                ))
+                ), tags=(row_tag, state_tag))
             self.page_label.set(f"Trang {result.page} · {result.total} phòng")
             message = ""
             if not result.rooms:
@@ -217,7 +243,11 @@ class LobbyView(tk.Frame):
 
     def _set_message(self, message: str, color: str = MUTED) -> None:
         self.message.set(message)
-        self._feedback.configure(fg=color)
+        self._feedback.configure(fg=resolve_theme_color(color))
+
+    def destroy(self) -> None:
+        super().destroy()
+        release_widget_refs(self)
 
     def _failure(self, error: Exception) -> None:
         if isinstance(error, ConnectionError):

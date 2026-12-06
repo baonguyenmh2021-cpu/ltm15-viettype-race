@@ -9,7 +9,10 @@ from tkinter import messagebox, ttk
 from client.features.ranking.controller import (
     HistoryEntry, HistoryPage, RaceDetail, RankingController, RankingError,
 )
-from client.ui.theme import BACKGROUND, BORDER, ERROR, MUTED, SUCCESS, SURFACE, TEXT
+from client.ui.theme import (
+    ERROR, MUTED, configure_zebra_tags, release_widget_refs, resolve_theme_color, theme_hook,
+    theme_tree_tag, theme_widget,
+)
 from common.enums import ParticipantState
 from common.error_codes import ErrorCode
 
@@ -44,7 +47,8 @@ class HistoryView(tk.Frame):
         on_login_screen: Callable[[str], None],
         on_leave: Callable[[str, bool], None],
     ) -> None:
-        super().__init__(parent, bg=BACKGROUND)
+        super().__init__(parent)
+        theme_widget(self, bg="BACKGROUND")
         self._controller = controller
         self._family = font_family
         self._submit = submit
@@ -58,6 +62,7 @@ class HistoryView(tk.Frame):
         self.status_var = tk.StringVar(self, value="Tất cả")
         self.message = tk.StringVar(self)
         self.page_label = tk.StringVar(self)
+        self._feedback_kind = "MUTED"
 
         self._build()
         self.set_busy(False)
@@ -66,12 +71,15 @@ class HistoryView(tk.Frame):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
 
-        header = tk.Frame(self, bg=BACKGROUND)
+        header = tk.Frame(self)
+        theme_widget(header, bg="BACKGROUND")
         header.grid(row=0, column=0, sticky="ew", pady=(0, 14))
-        tk.Label(
-            header, text="Lịch sử thi đấu", bg=BACKGROUND, fg=TEXT,
+        hdr_lbl = tk.Label(
+            header, text="Lịch sử thi đấu",
             font=(self._family, 22, "bold"), anchor="w",
-        ).pack(side="left", fill="x", expand=True)
+        )
+        theme_widget(hdr_lbl, bg="BACKGROUND", fg="TEXT")
+        hdr_lbl.pack(side="left", fill="x", expand=True)
         self.status_picker = ttk.Combobox(
             header, textvariable=self.status_var, values=tuple(_STATUS_OPTIONS),
             state="readonly", width=24,
@@ -83,9 +91,11 @@ class HistoryView(tk.Frame):
         )
         self.refresh_button.pack(side="right")
 
-        card = tk.Frame(self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+        card = tk.Frame(self, highlightthickness=1)
+        theme_widget(card, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
         card.grid(row=1, column=0, sticky="nsew")
-        body = tk.Frame(card, bg=SURFACE)
+        body = tk.Frame(card)
+        theme_widget(body, bg="SURFACE")
         body.pack(fill="both", expand=True, padx=18, pady=16)
 
         columns = (
@@ -97,7 +107,8 @@ class HistoryView(tk.Frame):
             ("accuracy", "Accuracy", 90, False),
             ("status", "Trạng thái", 105, False),
         )
-        table_box = tk.Frame(body, bg=SURFACE)
+        table_box = tk.Frame(body)
+        theme_widget(table_box, bg="SURFACE")
         table_box.pack(fill="both", expand=True)
         self.table = ttk.Treeview(
             table_box,
@@ -109,8 +120,9 @@ class HistoryView(tk.Frame):
         for key, label, width, stretch in columns:
             self.table.heading(key, text=label, anchor="w")
             self.table.column(key, width=width, minwidth=width, stretch=stretch)
-        self.table.tag_configure("completed", foreground=SUCCESS)
-        self.table.tag_configure("dnf", foreground=ERROR)
+        configure_zebra_tags(self.table)
+        theme_tree_tag(self.table, "completed", foreground="SUCCESS")
+        theme_tree_tag(self.table, "dnf", foreground="ERROR")
         self.table.bind("<<TreeviewSelect>>", lambda _: self.set_busy(self._busy))
         self.table.bind("<Double-1>", lambda _: self._open_detail())
         scrollbar = ttk.Scrollbar(table_box, orient="vertical", command=self.table.yview)
@@ -118,16 +130,18 @@ class HistoryView(tk.Frame):
         scrollbar.pack(side="right", fill="y")
         self.table.pack(side="left", fill="both", expand=True)
 
-        footer = tk.Frame(body, bg=SURFACE)
+        footer = tk.Frame(body)
+        theme_widget(footer, bg="SURFACE")
         footer.pack(fill="x", pady=(12, 0))
         self.detail_button = ttk.Button(
             footer, text="Xem chi tiết", style="Connect.TButton", command=self._open_detail,
         )
         self.detail_button.pack(side="left", padx=(0, 12))
         self._feedback = tk.Label(
-            footer, textvariable=self.message, bg=SURFACE, fg=MUTED,
+            footer, textvariable=self.message,
             font=(self._family, 10), anchor="w",
         )
+        theme_widget(self._feedback, bg="SURFACE", fg="MUTED")
         self._feedback.pack(side="left")
         self.next_button = ttk.Button(
             footer, text="Trang sau", style="Secondary.TButton", command=lambda: self._move(1),
@@ -137,10 +151,17 @@ class HistoryView(tk.Frame):
             footer, text="Trang trước", style="Secondary.TButton", command=lambda: self._move(-1),
         )
         self.previous_button.pack(side="right", padx=(8, 6))
-        tk.Label(
-            footer, textvariable=self.page_label, bg=SURFACE, fg=MUTED,
-            font=(self._family, 10),
-        ).pack(side="right")
+        pg_lbl = tk.Label(footer, textvariable=self.page_label, font=(self._family, 10))
+        theme_widget(pg_lbl, bg="SURFACE", fg="MUTED")
+        pg_lbl.pack(side="right")
+        theme_hook(self, "refresh_theme")
+
+    def refresh_theme(self) -> None:
+        self._feedback.configure(fg=resolve_theme_color(self._feedback_kind))
+
+    def destroy(self) -> None:
+        super().destroy()
+        release_widget_refs(self)
 
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
@@ -173,8 +194,9 @@ class HistoryView(tk.Frame):
             self._page = result
             self._entries_by_id.clear()
             self.table.delete(*self.table.get_children())
-            for entry in result.entries:
+            for idx, entry in enumerate(result.entries):
                 self._entries_by_id[entry.race_id] = entry
+                row_tag = "even" if idx % 2 else "odd"
                 if entry.status is ParticipantState.COMPLETED:
                     rank_s = str(entry.rank) if entry.rank is not None else "—"
                     wpm_s = f"{entry.wpm:.2f}" if entry.wpm is not None else "—"
@@ -193,7 +215,7 @@ class HistoryView(tk.Frame):
                         acc_s,
                         entry.status.value,
                     ),
-                    tags=(tag,),
+                    tags=(row_tag, tag),
                 )
             self.page_label.set(f"Trang {result.page} · {result.total} trận")
             self._set_message("" if result.entries else "Chưa có lịch sử thi đấu.")
@@ -238,7 +260,8 @@ class HistoryView(tk.Frame):
 
     def _set_message(self, message: str, color: str = MUTED) -> None:
         self.message.set(message)
-        self._feedback.configure(fg=color)
+        self._feedback_kind = color
+        self._feedback.configure(fg=resolve_theme_color(color))
 
     def _failure(self, error: Exception) -> None:
         if isinstance(error, ConnectionError):

@@ -8,7 +8,9 @@ from tkinter import ttk
 from client.features.ranking.controller import (
     PersonalRecordsSummary, RankingController, RankingError,
 )
-from client.ui.theme import BACKGROUND, BLUE, BLUE_LIGHT, BORDER, ERROR, HERO, MUTED, SURFACE, TEXT
+from client.ui.theme import (
+    ERROR, MUTED, release_widget_refs, resolve_theme_color, theme_hook, theme_widget,
+)
 from common.enums import Difficulty
 from common.error_codes import ErrorCode
 
@@ -34,7 +36,8 @@ class RecordsView(tk.Frame):
         on_login_screen: Callable[[str], None],
         on_leave: Callable[[str, bool], None],
     ) -> None:
-        super().__init__(parent, bg=BACKGROUND)
+        super().__init__(parent)
+        theme_widget(self, bg="BACKGROUND")
         self._controller = controller
         self._family = font_family
         self._submit = submit
@@ -46,6 +49,7 @@ class RecordsView(tk.Frame):
         self.overall_meta = tk.StringVar(self, value="Chưa có kỷ lục đạt ngưỡng 80% Accuracy.")
         self.message = tk.StringVar(self)
         self._diff_vars: dict[Difficulty, tuple[tk.StringVar, tk.StringVar]] = {}
+        self._feedback_kind = "MUTED"
 
         self._build()
         self.set_busy(False)
@@ -53,63 +57,101 @@ class RecordsView(tk.Frame):
     def _build(self) -> None:
         self.columnconfigure(0, weight=1)
 
-        header = tk.Frame(self, bg=BACKGROUND)
+        header = tk.Frame(self)
+        theme_widget(header, bg="BACKGROUND")
         header.grid(row=0, column=0, sticky="ew", pady=(0, 14))
-        tk.Label(
-            header, text="Kỷ lục cá nhân", bg=BACKGROUND, fg=TEXT,
+        hdr_lbl = tk.Label(
+            header, text="Kỷ lục cá nhân",
             font=(self._family, 22, "bold"), anchor="w",
-        ).pack(side="left", fill="x", expand=True)
+        )
+        theme_widget(hdr_lbl, bg="BACKGROUND", fg="TEXT")
+        hdr_lbl.pack(side="left", fill="x", expand=True)
         self.refresh_button = ttk.Button(
             header, text="Làm mới", style="Secondary.TButton", command=self.refresh,
         )
         self.refresh_button.pack(side="right")
 
-        hero = tk.Frame(self, bg=HERO, highlightbackground=BLUE_LIGHT, highlightthickness=1)
+        hero = tk.Frame(self, highlightthickness=1)
+        theme_widget(hero, bg="HERO", highlightbackground="HERO_BORDER", highlightcolor="HERO_BORDER")
         hero.grid(row=1, column=0, sticky="ew", pady=(0, 14))
-        hero_body = tk.Frame(hero, bg=HERO)
+        hero_body = tk.Frame(hero)
+        theme_widget(hero_body, bg="HERO")
         hero_body.pack(fill="x", padx=22, pady=18)
-        tk.Label(
-            hero_body, text="KỶ LỤC TỐC ĐỘ", bg=HERO, fg=MUTED,
+        h_cap = tk.Label(
+            hero_body, text="KỶ LỤC TỐC ĐỘ",
             font=(self._family, 9, "bold"), anchor="w",
-        ).pack(fill="x")
-        tk.Label(
-            hero_body, textvariable=self.overall_wpm, bg=HERO, fg=TEXT,
+        )
+        theme_widget(h_cap, bg="HERO", fg="MUTED")
+        h_cap.pack(fill="x")
+        h_val = tk.Label(
+            hero_body, textvariable=self.overall_wpm,
             font=(self._family, 26, "bold"), anchor="w",
-        ).pack(fill="x", pady=(4, 2))
-        tk.Label(
-            hero_body, textvariable=self.overall_meta, bg=HERO, fg=TEXT,
+        )
+        theme_widget(h_val, bg="HERO", fg="TEXT")
+        h_val.pack(fill="x", pady=(4, 2))
+        h_meta = tk.Label(
+            hero_body, textvariable=self.overall_meta,
             font=(self._family, 10), anchor="w",
-        ).pack(fill="x")
+        )
+        theme_widget(h_meta, bg="HERO", fg="TEXT")
+        h_meta.pack(fill="x")
 
-        cards = tk.Frame(self, bg=BACKGROUND)
+        cards = tk.Frame(self)
+        theme_widget(cards, bg="BACKGROUND")
         cards.grid(row=2, column=0, sticky="ew", pady=(0, 14))
+        diff_colors = {
+            Difficulty.EASY: "SUCCESS",
+            Difficulty.MEDIUM: "WARNING",
+            Difficulty.HARD: "ERROR",
+        }
         for col, level in enumerate((Difficulty.EASY, Difficulty.MEDIUM, Difficulty.HARD)):
+            accent_tok = diff_colors[level]
             cards.columnconfigure(col, weight=1, uniform="rec_cards")
-            card = tk.Frame(cards, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+            card = tk.Frame(cards, highlightthickness=1)
+            theme_widget(card, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
             card.grid(row=0, column=col, sticky="nsew", padx=(0, 12) if col < 2 else (0, 0))
-            inner = tk.Frame(card, bg=SURFACE)
-            inner.pack(fill="both", expand=True, padx=18, pady=16)
-            tk.Label(
-                inner, text=_DIFF_LABELS[level], bg=SURFACE, fg=MUTED,
+            stripe = tk.Frame(card, height=3)
+            theme_widget(stripe, bg=accent_tok)
+            stripe.pack(fill="x")
+            inner = tk.Frame(card)
+            theme_widget(inner, bg="SURFACE")
+            inner.pack(fill="both", expand=True, padx=18, pady=15)
+            d_lbl = tk.Label(
+                inner, text=_DIFF_LABELS[level],
                 font=(self._family, 9, "bold"), anchor="w",
-            ).pack(fill="x")
+            )
+            theme_widget(d_lbl, bg="SURFACE", fg=accent_tok)
+            d_lbl.pack(fill="x")
             wpm_var = tk.StringVar(self, value="—")
             meta_var = tk.StringVar(self, value="WPM")
-            tk.Label(
-                inner, textvariable=wpm_var, bg=SURFACE, fg=BLUE,
+            w_lbl = tk.Label(
+                inner, textvariable=wpm_var,
                 font=(self._family, 20, "bold"), anchor="w",
-            ).pack(fill="x", pady=(6, 2))
-            tk.Label(
-                inner, textvariable=meta_var, bg=SURFACE, fg=MUTED,
+            )
+            theme_widget(w_lbl, bg="SURFACE", fg="TEXT")
+            w_lbl.pack(fill="x", pady=(6, 2))
+            m_lbl = tk.Label(
+                inner, textvariable=meta_var,
                 font=(self._family, 10), anchor="w",
-            ).pack(fill="x")
+            )
+            theme_widget(m_lbl, bg="SURFACE", fg="MUTED")
+            m_lbl.pack(fill="x")
             self._diff_vars[level] = (wpm_var, meta_var)
 
         self._feedback = tk.Label(
-            self, textvariable=self.message, bg=BACKGROUND, fg=MUTED,
+            self, textvariable=self.message,
             font=(self._family, 10), anchor="w",
         )
+        theme_widget(self._feedback, bg="BACKGROUND", fg="MUTED")
         self._feedback.grid(row=3, column=0, sticky="ew")
+        theme_hook(self, "refresh_theme")
+
+    def refresh_theme(self) -> None:
+        self._feedback.configure(fg=resolve_theme_color(self._feedback_kind))
+
+    def destroy(self) -> None:
+        super().destroy()
+        release_widget_refs(self)
 
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
@@ -145,7 +187,8 @@ class RecordsView(tk.Frame):
 
     def _set_message(self, message: str, color: str = MUTED) -> None:
         self.message.set(message)
-        self._feedback.configure(fg=color)
+        self._feedback_kind = color
+        self._feedback.configure(fg=resolve_theme_color(color))
 
     def _failure(self, error: Exception) -> None:
         if isinstance(error, ConnectionError):
