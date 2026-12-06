@@ -1,5 +1,6 @@
 """Tkinter implementation of UI-01, the server Connection screen."""
 
+from dataclasses import replace
 import logging
 import tkinter as tk
 from collections.abc import Callable
@@ -13,10 +14,12 @@ from client.features.lobby.controller import (
     LobbyController, LobbyError, parse_race_progress, parse_race_result,
 )
 from client.features.lobby.view import LobbyView
+from client.features.practice.controller import PracticeController
+from client.features.practice.view import PracticeView
 from client.features.profile.view import ProfileView
 from client.features.race.result_view import ResultView
 from client.features.race.view import RaceView
-from client.features.ranking.controller import RankingController
+from client.features.ranking.controller import PlayerProfile, RankingController
 from client.features.ranking.history_view import HistoryView
 from client.features.ranking.leaderboard_view import LeaderboardView
 from client.features.ranking.records_view import RecordsView
@@ -47,6 +50,8 @@ class ConnectionView:
         self._lobby_view: LobbyView | None = None
         self._lobby_controller: LobbyController | None = None
         self._ranking_controller: RankingController | None = None
+        self._practice_controller: PracticeController | None = None
+        self._practice_view: PracticeView | None = None
         self._leaderboard_view: LeaderboardView | None = None
         self._records_view: RecordsView | None = None
         self._history_view: HistoryView | None = None
@@ -263,6 +268,8 @@ class ConnectionView:
             self._sidebar.set_busy(busy)
         if self._lobby_view is not None:
             self._lobby_view.set_busy(busy)
+        if self._practice_view is not None:
+            self._practice_view.set_busy(busy)
         if self._leaderboard_view is not None:
             self._leaderboard_view.set_busy(busy)
         if self._records_view is not None:
@@ -358,6 +365,7 @@ class ConnectionView:
         self._identity = identity
         self._lobby_controller = LobbyController(session)
         self._ranking_controller = RankingController(session)
+        self._practice_controller = PracticeController(session)
         self._workspace_frame = tk.Frame(self.root, bg=BACKGROUND)
         self._workspace_frame.grid_columnconfigure(0, weight=0)
         self._workspace_frame.grid_columnconfigure(1, weight=1)
@@ -394,6 +402,19 @@ class ConnectionView:
         identity = self._identity
         if parent is None or controller is None or identity is None:
             return None
+        if tab_key == "practice":
+            if self._practice_view is None and self._practice_controller is not None:
+                self._practice_view = PracticeView(
+                    parent,
+                    self._practice_controller,
+                    role=identity.role,
+                    font_family=self._family,
+                    submit=self._submit,
+                    on_login_screen=self._show_login_again,
+                    on_leave=self._leave_auth,
+                    on_active_changed=self._on_practice_active_changed,
+                )
+            return self._practice_view
         if tab_key == "leaderboard":
             if self._leaderboard_view is None:
                 self._leaderboard_view = LeaderboardView(
@@ -409,6 +430,7 @@ class ConnectionView:
                 self._profile_view = ProfileView(
                     parent, controller, font_family=self._family, submit=self._submit,
                     on_login_screen=self._show_login_again, on_leave=self._leave_auth,
+                    on_profile_updated=self._on_profile_updated,
                 )
             return self._profile_view
         if tab_key == "history":
@@ -427,8 +449,22 @@ class ConnectionView:
             return self._records_view
         return None
 
+    def _on_practice_active_changed(self, active: bool) -> None:
+        if self._sidebar is not None:
+            self._sidebar.set_navigation_locked(active)
+
+    def _on_profile_updated(self, profile: PlayerProfile) -> None:
+        if self._identity is not None:
+            self._identity = replace(self._identity, display_name=profile.display_name)
+        if self._sidebar is not None:
+            self._sidebar.set_display_name(profile.display_name)
+        if self._lobby_view is not None:
+            self._lobby_view.set_display_name(profile.display_name)
+
     def _switch_workspace_tab(self, tab_key: str) -> None:
         if self._task is not None or self._closing_task is not None:
+            return
+        if self._practice_view is not None and self._practice_view.is_active:
             return
         if self._workspace_frame is None or self._sidebar is None:
             return
@@ -436,7 +472,7 @@ class ConnectionView:
         if target is None:
             return
         for view in (
-            self._lobby_view, self._leaderboard_view, self._records_view,
+            self._lobby_view, self._practice_view, self._leaderboard_view, self._records_view,
             self._history_view, self._profile_view,
         ):
             if view is not None and view is not target:
@@ -488,7 +524,7 @@ class ConnectionView:
             self._room_view.destroy()
             self._room_view = None
         for attr in (
-            "_lobby_view", "_leaderboard_view", "_records_view",
+            "_lobby_view", "_practice_view", "_leaderboard_view", "_records_view",
             "_history_view", "_profile_view", "_sidebar", "_workspace_frame",
         ):
             widget = getattr(self, attr)
@@ -497,6 +533,7 @@ class ConnectionView:
                 setattr(self, attr, None)
         self._lobby_controller = None
         self._ranking_controller = None
+        self._practice_controller = None
         self._identity = None
         self._active_tab = "lobby"
         self._connection_body.grid()
@@ -639,7 +676,7 @@ class ConnectionView:
             self._workspace_frame.grid()
         if self._lobby_view is not None:
             for view in (
-                self._leaderboard_view, self._records_view,
+                self._practice_view, self._leaderboard_view, self._records_view,
                 self._history_view, self._profile_view,
             ):
                 if view is not None:
@@ -797,6 +834,8 @@ class ConnectionView:
             self._sync_controls()
         elif self._task is None and self._result is not None and not self.controller.is_connected:
             self._disconnect("Kết nối với máy chủ đã bị ngắt.", ERROR)
+        elif self._task is None and self._practice_view is not None and self._practice_view.is_active:
+            self._practice_view.poll_events()
         elif self._task is None and (
             self._result_view is not None or self._race_view is not None or self._room_view is not None
         ):

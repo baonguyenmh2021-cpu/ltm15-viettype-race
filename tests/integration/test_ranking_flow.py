@@ -5,10 +5,11 @@ import unittest
 from queue import Queue
 from unittest.mock import patch
 
-from client.features.auth.controller import AuthController
+from client.features.auth.controller import AuthController, AuthError
+from client.features.lobby.controller import LobbyController
 from client.features.ranking.controller import RankingController, RankingError
 from client.network.client_session import ClientSession
-from common.enums import Difficulty, ParticipantState, Role
+from common.enums import Difficulty, ParticipantState, Role, RoomType
 from common.error_codes import ErrorCode
 from server.config import ServerConfig
 from server.repositories.account_repository import AccountCredentials
@@ -70,6 +71,43 @@ class _InMemoryAccountRepo:
                     "role": row["role"],
                 }
         return None
+
+    def find_credentials_by_id(self, account_id: int) -> AccountCredentials | None:
+        for row in self._by_username.values():
+            if row["player_id"] == account_id:
+                return AccountCredentials(
+                    player_id=account_id,
+                    display_name=str(row["display_name"]),
+                    password_hash=bytes(row["password_hash"]),  # type: ignore[arg-type]
+                    password_salt=bytes(row["password_salt"]),  # type: ignore[arg-type]
+                    password_iterations=int(row["password_iterations"]),  # type: ignore[arg-type]
+                    role=str(row["role"]),
+                    status=str(row["status"]),
+                )
+        return None
+
+    def update_display_name(self, account_id: int, display_name: str) -> dict[str, object] | None:
+        for row in self._by_username.values():
+            if row["player_id"] == account_id:
+                row["display_name"] = display_name
+                return {
+                    "player_id": account_id,
+                    "username": row["username"],
+                    "display_name": display_name,
+                    "role": row["role"],
+                }
+        return None
+
+    def update_password(
+        self, account_id: int, password_hash: bytes, password_salt: bytes, password_iterations: int,
+    ) -> bool:
+        for row in self._by_username.values():
+            if row["player_id"] == account_id:
+                row["password_hash"] = password_hash
+                row["password_salt"] = password_salt
+                row["password_iterations"] = password_iterations
+                return True
+        return False
 
 
 class _StubRaceRepo:
@@ -244,6 +282,8 @@ class TestRankingFlow(unittest.TestCase):
             ranking.get_history,
             lambda: ranking.get_race_detail("race-100"),
             ranking.get_profile,
+            lambda: ranking.update_profile("New Name"),
+            lambda: ranking.change_password("old1", "new2"),
         ):
             with self.assertRaises(RankingError) as ctx:
                 call()
@@ -298,6 +338,35 @@ class TestRankingFlow(unittest.TestCase):
         self.assertEqual(profile.username, "an_user")
         self.assertEqual(profile.display_name, "Nguyễn An")
         self.assertEqual(profile.role, Role.PLAYER)
+
+        updated = ranking.update_profile("An Đổi Tên")
+        self.assertEqual(updated.display_name, "An Đổi Tên")
+        self.assertEqual(ranking.get_profile().display_name, "An Đổi Tên")
+
+        lobby = LobbyController(session)
+        room = lobby.create_room(
+            name="Phòng test",
+            capacity=4,
+            room_type=RoomType.PUBLIC,
+            difficulty=Difficulty.EASY,
+            password=None,
+        )
+        self.assertEqual(room.members[0].name, "An Đổi Tên")
+        lobby.leave_room(room.room_id)
+
+        with self.assertRaises(RankingError) as wrong_pw:
+            ranking.change_password("SaiMatKhau!", "MatKhauMoi456!")
+        self.assertEqual(wrong_pw.exception.code, ErrorCode.INVALID_CREDENTIALS)
+
+        ranking.change_password("MatKhauManh123!", "MatKhauMoi456!")
+        auth.logout()
+
+        with self.assertRaises(AuthError) as old_login:
+            auth.login("an_user", "MatKhauManh123!")
+        self.assertIn(str(ErrorCode.INVALID_CREDENTIALS.value), str(old_login.exception))
+
+        new_identity = auth.login("an_user", "MatKhauMoi456!")
+        self.assertEqual(new_identity.display_name, "An Đổi Tên")
 
     def test_guest_leaderboard_without_database_returns_empty_page(self) -> None:
         runtime = self._start_server(postgres_accounts=False, accounts=None, race_repo=None)
