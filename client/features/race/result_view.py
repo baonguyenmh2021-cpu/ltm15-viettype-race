@@ -1,0 +1,175 @@
+"""Tkinter Race Result view (UI-08) showing official server ranks and REPLAY."""
+
+import tkinter as tk
+from collections.abc import Callable
+from tkinter import ttk
+
+from client.ui.theme import BACKGROUND, BORDER, ERROR, MUTED, SUCCESS, SURFACE, TEXT
+from common.enums import ParticipantState, Role
+from common.models import RaceResultSnapshot
+
+
+class ResultView(tk.Frame):
+    """Display official race results, save status, and Host REPLAY button."""
+
+    def __init__(
+        self,
+        parent: tk.Tk,
+        *,
+        room_id: str,
+        room_name: str,
+        result: RaceResultSnapshot,
+        identity_id: str,
+        role: Role,
+        is_host: bool,
+        font_family: str,
+        on_replay: Callable[[], None],
+        on_leave: Callable[[], None],
+    ) -> None:
+        super().__init__(parent, bg=BACKGROUND)
+        self.room_id = room_id
+        self.race_id = result.race_id
+        self._identity_id = identity_id
+        self._role = role
+        self._is_host = is_host
+        self._family = font_family
+        self._on_replay = on_replay
+        self._on_leave = on_leave
+        self._busy = False
+
+        self.save_status_var = tk.StringVar(
+            self,
+            value=(
+                "Đang lưu kết quả…" if role is Role.PLAYER
+                else "Chế độ Guest: kết quả không lưu vào bảng xếp hạng."
+            ),
+        )
+        self.host_hint_var = tk.StringVar(self)
+        self.message = tk.StringVar(self)
+
+        self._build(room_name, result)
+        self._update_host_state(is_host)
+
+    def _build(self, room_name: str, result: RaceResultSnapshot) -> None:
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
+
+        header = tk.Frame(self, bg=BACKGROUND)
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        heading = tk.Frame(header, bg=BACKGROUND)
+        heading.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            heading, text=f"Kết quả · {room_name}", bg=BACKGROUND, fg=TEXT,
+            font=(self._family, 22, "bold"), anchor="w",
+        ).pack(fill="x")
+        self._save_label = tk.Label(
+            heading, textvariable=self.save_status_var, bg=BACKGROUND, fg=MUTED,
+            font=(self._family, 10), anchor="w",
+        )
+        self._save_label.pack(fill="x", pady=(2, 0))
+
+        card = tk.Frame(
+            self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1,
+        )
+        card.grid(row=1, column=0, sticky="nsew")
+        body = tk.Frame(card, bg=SURFACE)
+        body.pack(fill="both", expand=True, padx=20, pady=18)
+
+        columns = (
+            ("rank", "Hạng", 70, False),
+            ("name", "Người chơi", 180, True),
+            ("status", "Trạng thái", 110, False),
+            ("wpm", "WPM", 90, False),
+            ("accuracy", "Chính xác", 100, False),
+            ("duration", "Thời gian", 100, False),
+        )
+        table = tk.Frame(body, bg=SURFACE)
+        table.pack(fill="both", expand=True)
+        self.table = ttk.Treeview(
+            table,
+            columns=[col[0] for col in columns],
+            show="headings",
+            style="Servers.Treeview",
+            selectmode="none",
+        )
+        for key, label, width, stretch in columns:
+            self.table.heading(key, text=label, anchor="w")
+            self.table.column(key, width=width, minwidth=width, stretch=stretch)
+        self.table.tag_configure("completed", foreground=SUCCESS)
+        self.table.tag_configure("dnf", foreground=ERROR)
+        scrollbar = ttk.Scrollbar(table, orient="vertical", command=self.table.yview)
+        self.table.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.table.pack(side="left", fill="both", expand=True)
+
+        for item in result.results:
+            is_self = item.id == self._identity_id
+            name = f"{item.name} (Bạn)" if is_self else item.name
+            if item.status is ParticipantState.COMPLETED:
+                rank_str = f"#{item.rank}" if item.rank is not None else "—"
+                status_str = "Hoàn thành"
+                wpm_str = f"{item.wpm:.2f}" if item.wpm is not None else "—"
+                acc_str = f"{item.accuracy:.2f}%" if item.accuracy is not None else "—"
+                dur_str = (
+                    f"{item.duration_ms / 1000:.2f}s"
+                    if item.duration_ms is not None else "—"
+                )
+                tag = "completed"
+            else:
+                rank_str = "—"
+                status_str = "DNF"
+                wpm_str = "—"
+                acc_str = "—"
+                dur_str = "—"
+                tag = "dnf"
+            self.table.insert(
+                "", "end",
+                values=(rank_str, name, status_str, wpm_str, acc_str, dur_str),
+                tags=(tag,),
+            )
+
+        footer = tk.Frame(body, bg=SURFACE)
+        footer.pack(fill="x", pady=(16, 0))
+        self.replay_button = ttk.Button(
+            footer, text="Chơi lại", command=self._on_replay, style="Connect.TButton",
+        )
+        self.replay_button.pack(side="left", padx=(0, 8))
+        self.leave_button = ttk.Button(
+            footer, text="Rời phòng", command=self._on_leave, style="Secondary.TButton",
+        )
+        self.leave_button.pack(side="left", padx=(0, 12))
+        tk.Label(
+            footer, textvariable=self.host_hint_var, bg=SURFACE, fg=MUTED,
+            font=(self._family, 10), anchor="w",
+        ).pack(side="left")
+
+        tk.Label(
+            self, textvariable=self.message, bg=BACKGROUND, fg=ERROR,
+            font=(self._family, 10), anchor="w",
+        ).grid(row=2, column=0, sticky="ew", pady=(10, 0))
+
+    def set_host(self, is_host: bool) -> None:
+        self._update_host_state(is_host)
+        self.set_busy(self._busy)
+
+    def _update_host_state(self, is_host: bool) -> None:
+        self._is_host = is_host
+        self.host_hint_var.set(
+            "Bạn là chủ phòng. Bấm Chơi lại để mở vòng đua mới."
+            if is_host else "Đang chờ chủ phòng mở lại phòng chờ."
+        )
+
+    def set_save_status(self, status: str) -> None:
+        if status == "SAVED":
+            self.save_status_var.set("Đã lưu kết quả vào hệ thống.")
+            self._save_label.configure(fg=SUCCESS)
+        elif status == "FAILED":
+            self.save_status_var.set("Lưu kết quả thất bại.")
+            self._save_label.configure(fg=ERROR)
+
+    def set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.leave_button.configure(state="disabled" if busy else "normal")
+        self.replay_button.configure(
+            state="normal" if (not busy and self._is_host) else "disabled"
+        )

@@ -95,7 +95,7 @@ class UDPDiscoveryServer:
                 "Loss must be between 0 and 1."
             )
         self.loss = float(loss)
-        
+
         # Validate the response configuration early.
         payload = self._create_here_payload(
             "validation"

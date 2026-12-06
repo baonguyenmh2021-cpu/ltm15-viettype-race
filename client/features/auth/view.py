@@ -18,12 +18,14 @@ class AuthView(tk.Frame):
     def __init__(
         self, parent: tk.Frame, controller: AuthController, *, font_family: str,
         submit: Callable, on_leave: Callable[[str, bool], None],
+        on_authenticated: Callable[[AuthIdentity], None],
     ) -> None:
         super().__init__(parent, bg=SURFACE)
         self.controller = controller
         self._family = font_family
         self._submit = submit
         self._on_leave = on_leave
+        self._on_authenticated = on_authenticated
         self._busy = False
         self._username = ""
         self._controls: list[ttk.Button | ttk.Entry] = []
@@ -91,7 +93,7 @@ class AuthView(tk.Frame):
         for control in self._controls:
             control.configure(state="disabled" if busy else "normal")
 
-    def show_login(self) -> None:
+    def show_login(self, *, message: str = "") -> None:
         self._page("Đăng nhập", "Chọn tài khoản hoặc vào với tư cách Guest.")
         tabs = self._button_row()
         self._button(tabs, "Tài khoản", None, primary=True)
@@ -102,6 +104,8 @@ class AuthView(tk.Frame):
         self._action = self._button(actions, "Đăng nhập", self._login, primary=True)
         self._button(actions, "Đăng ký", self._open_registration)
         self._feedback_and_leave()
+        if message:
+            self._set_message(message)
         (password if self._username else username).focus_set()
 
     def show_guest(self) -> None:
@@ -132,6 +136,9 @@ class AuthView(tk.Frame):
         username.focus_set()
 
     def _show_identity(self, identity: AuthIdentity) -> None:
+        if identity.role in (Role.GUEST, Role.PLAYER):
+            self._on_authenticated(identity)
+            return
         self._page("Đã xác thực", f"{_ROLE_NAMES[identity.role]} · {identity.display_name}")
         self._action = self._button(self._button_row(), "Đăng xuất", self._logout, primary=True)
         self._feedback_and_leave()

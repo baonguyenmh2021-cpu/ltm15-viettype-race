@@ -16,6 +16,7 @@ class _ConnectionEntry:
     authorization: AuthorizationSnapshot
     player_id: int | None = None
     nickname_key: str | None = None
+    display_name: str | None = None
 
 
 class SessionRegistry:
@@ -48,6 +49,17 @@ class SessionRegistry:
         if connection_id is None:
             return None
         return self._connections[connection_id].authorization
+
+    def display_name(self, connection_id: str) -> str | None:
+        self._assert_owner()
+        return self._connections[connection_id].display_name
+
+    def account_id_for_session(self, session_id: str) -> int | None:
+        self._assert_owner()
+        connection_id = self._by_session.get(session_id)
+        if connection_id is None:
+            return None
+        return self._connections[connection_id].player_id
 
     def guest_name_active(self, nickname: str) -> bool:
         self._assert_owner()
@@ -85,7 +97,7 @@ class SessionRegistry:
 
     def open_session(
         self, connection_id: str, *, role: Role, player_id: int | None = None,
-        nickname: str | None = None,
+        nickname: str | None = None, display_name: str | None = None,
     ) -> AuthorizationSnapshot:
         """Attach a Guest or verified account to a negotiated connection."""
         self._assert_owner()
@@ -119,7 +131,9 @@ class SessionRegistry:
             role=role,
             activity=ActivityState.ADMIN_DASHBOARD if role is Role.ADMIN else ActivityState.LOBBY,
         )
-        self._connections[connection_id] = _ConnectionEntry(snapshot, player_id, nickname_key)
+        self._connections[connection_id] = _ConnectionEntry(
+            snapshot, player_id, nickname_key, nickname if role is Role.GUEST else display_name,
+        )
         self._by_session[session_id] = connection_id
         if player_id is not None:
             self._active_players.add(player_id)
