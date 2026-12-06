@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from client.network.client_session import ClientSession, RequestSubmissionError
 from client.network.request_tracker import RequestResult, RequestStatus
 from common.commands import ClientCommand, ServerMessage
-from common.enums import Difficulty, RoomState, RoomType
+from common.enums import Difficulty, ParticipantState, RaceState, RoomState, RoomType
 from common.error_codes import ErrorCode
-from common.models import RoomMember, RoomSnapshot
+from common.models import RacePlayerProgress, RaceResultItem, RaceResultSnapshot, RoomMember, RoomSnapshot
 from common.protocol import DecodedMessage
 from common.validators import CAPACITY, DEFAULT_PAGE_SIZE, ROOM_NAME, ValidationError, is_identifier
 
@@ -24,7 +24,26 @@ _LIST_ERRORS = {
     ErrorCode.INVALID_STATE: "Không thể thực hiện thao tác ở trạng thái hiện tại.",
     ErrorCode.ALREADY_IN_ROOM: "Bạn đang ở trong một phòng.",
     ErrorCode.NOT_IN_ROOM: "Bạn không còn ở trong phòng này.",
+    ErrorCode.NOT_ROOM_HOST: "Chỉ chủ phòng mới có thể thực hiện thao tác này.",
+    ErrorCode.INVALID_CAPACITY: "Sức chứa phòng phải từ 2 đến 8 người.",
+    ErrorCode.INVALID_DIFFICULTY: "Độ khó được chọn không hợp lệ.",
+    ErrorCode.NO_AVAILABLE_TEXT: "Hiện chưa có đoạn văn phù hợp cho độ khó này.",
+    ErrorCode.INVALID_RACE_ID: "Mã cuộc đua không hợp lệ.",
+    ErrorCode.ALREADY_FINISHED: "Bạn đã hoàn thành cuộc đua này.",
+    ErrorCode.RACE_TIMEOUT: "Đã quá thời hạn cuộc đua.",
+    ErrorCode.INVALID_FINISH_LENGTH: "Nội dung chưa đủ hoặc vượt độ dài đoạn văn gốc.",
+    ErrorCode.INVALID_DURATION: "Thời gian hoàn thành không hợp lệ.",
+    ErrorCode.PARTICIPANT_DNF: "Bạn đã ở trạng thái DNF.",
 }
+_RACE_EVENT_MESSAGES = frozenset({
+    ServerMessage.TEXT,
+    ServerMessage.COUNTDOWN,
+    ServerMessage.GO,
+    ServerMessage.RACE,
+    ServerMessage.RACE_CANCELLED,
+    ServerMessage.RESULT,
+    ServerMessage.SAVE_STATUS,
+})
 
 
 class LobbyError(ValueError):
@@ -56,6 +75,7 @@ class LobbyController:
     def __init__(self, session: ClientSession) -> None:
         self._session = session
         self._room_update: dict[str, object] | None = None
+        self._race_events: list[DecodedMessage] = []
 
     def list_rooms(
         self, *, page: int = 1, search: str = "", difficulty: Difficulty | None = None,
@@ -103,6 +123,41 @@ class LobbyController:
             ClientCommand.SET_DIFFICULTY, {"room_id": room_id, "difficulty": difficulty.value},
         )
 
+    def replay(self, room_id: str) -> RoomSnapshot:
+        """Host only: reopen a FINISHED room back to WAITING."""
+        return self._read_room_reply(ClientCommand.REPLAY, {"room_id": room_id})
+
+    def send_progress(self, race_id: str, correct_chars: int) -> None:
+        """Send a one-way PROGRESS update without blocking on a reply."""
+        if not self._session.is_ready:
+            return
+        self._session.send_one_way(
+            ClientCommand.PROGRESS,
+            {"race_id": race_id, "correct_chars": correct_chars},
+        )
+
+    def submit_finish(self, race_id: str, content: str) -> RaceResultItem:
+        """Send FINISH and return the official server-scored participant result."""
+        data = self._request(ClientCommand.FINISH, {"race_id": race_id, "content": content})
+        try:
+            return RaceResultItem(
+                id="",
+                name="",
+                rank=data["rank"],
+                wpm=float(data["wpm"]) if data["wpm"] is not None else None,
+                accuracy=float(data["accuracy"]) if data["accuracy"] is not None else None,
+                duration_ms=data["duration_ms"],
+                status=ParticipantState(data["status"]),
+            )
+        except (KeyError, TypeError, ValueError):
+            self._session.close()
+            raise ConnectionError("Máy chủ trả kết quả FINISH không hợp lệ. Hãy kết nối lại.") from None
+
+    def get_result(self, race_id: str) -> RaceResultSnapshot:
+        """Request official RESULT snapshot for a finished race."""
+        data = self._request(ClientCommand.GET_RESULT, {"race_id": race_id})
+        return parse_race_result(data)
+
     def _read_room_reply(self, command: ClientCommand, payload: dict[str, object]) -> RoomSnapshot:
         data = self._request(command, payload)
         try:
@@ -128,10 +183,25 @@ class LobbyController:
         except (KeyError, ValueError):
             raise ConnectionError("Máy chủ gửi trạng thái phòng không hợp lệ.") from None
 
+    def poll_race_events(self) -> tuple[DecodedMessage, ...]:
+        """Return and clear buffered race lifecycle events (TEXT, COUNTDOWN, GO, etc.)."""
+        if not self._race_events:
+            return ()
+        events = tuple(self._race_events)
+        self._race_events.clear()
+        return events
+
+    def clear_pending_events(self) -> None:
+        self._room_update = None
+        self._race_events.clear()
+
     def _collect_updates(self, items: tuple[RequestResult | DecodedMessage, ...]) -> None:
         for item in items:
-            if isinstance(item, DecodedMessage) and item.command is ServerMessage.ROOM_UPDATE:
-                self._room_update = item.payload
+            if isinstance(item, DecodedMessage):
+                if item.command is ServerMessage.ROOM_UPDATE:
+                    self._room_update = item.payload
+                elif item.command in _RACE_EVENT_MESSAGES:
+                    self._race_events.append(item)
 
     def _request(self, command: ClientCommand, payload: dict[str, object]) -> dict[str, object]:
         if not self._session.is_ready:
@@ -241,4 +311,39 @@ def _read_room(row: object) -> RoomSummary:
     return RoomSummary(
         room_id, name, RoomType(row["room_type"]), Difficulty(row["difficulty"]),
         RoomState(row["state"]), count, capacity,
+    )
+
+
+def parse_race_progress(payload: dict[str, object]) -> tuple[RacePlayerProgress, ...]:
+    """Parse a ServerMessage.RACE payload into RacePlayerProgress DTOs."""
+    return tuple(
+        RacePlayerProgress(
+            id=row["id"],
+            name=row["name"],
+            correct_chars=row["correct_chars"],
+            progress=float(row["progress"]),
+            status=ParticipantState(row["status"]),
+        )
+        for row in payload["players"]
+    )
+
+
+def parse_race_result(payload: dict[str, object]) -> RaceResultSnapshot:
+    """Parse a ServerMessage.RESULT payload into RaceResultSnapshot."""
+    items = tuple(
+        RaceResultItem(
+            id=row["id"],
+            name=row["name"],
+            rank=row["rank"],
+            wpm=float(row["wpm"]) if row["wpm"] is not None else None,
+            accuracy=float(row["accuracy"]) if row["accuracy"] is not None else None,
+            duration_ms=row["duration_ms"],
+            status=ParticipantState(row["status"]),
+        )
+        for row in payload["results"]
+    )
+    return RaceResultSnapshot(
+        race_id=payload["race_id"],
+        state=RaceState(payload["state"]),
+        results=items,
     )

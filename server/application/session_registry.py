@@ -54,6 +54,13 @@ class SessionRegistry:
         self._assert_owner()
         return self._connections[connection_id].display_name
 
+    def account_id_for_session(self, session_id: str) -> int | None:
+        self._assert_owner()
+        connection_id = self._by_session.get(session_id)
+        if connection_id is None:
+            return None
+        return self._connections[connection_id].player_id
+
     def guest_name_active(self, nickname: str) -> bool:
         self._assert_owner()
         return canonical_name(nickname) in self._active_nicknames

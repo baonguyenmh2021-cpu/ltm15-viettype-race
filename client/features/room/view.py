@@ -1,13 +1,27 @@
-"""Create a room and display its current members."""
+"""Create a room and display its waiting room (UI-05 and UI-06)."""
 
+import math
+import time
 import tkinter as tk
+from collections.abc import Callable
+from dataclasses import replace
 from tkinter import simpledialog, ttk
 
 from common.constants import MAX_ROOM_PLAYERS, MIN_ROOM_PLAYERS
-from common.enums import Difficulty, RoomType
-from common.models import RoomSnapshot
+from common.enums import Difficulty, RoomState, RoomType
+from common.models import RoomMember, RoomSnapshot
 from common.validators import PASSWORD, ROOM_NAME
-from client.ui.theme import BORDER, ERROR, MUTED, SURFACE, TEXT
+from client.ui.theme import BACKGROUND, BLUE, BORDER, ERROR, MUTED, SUCCESS, SURFACE, TEXT
+
+
+_DIFFICULTIES = {Difficulty.EASY: "Dễ", Difficulty.MEDIUM: "Vừa", Difficulty.HARD: "Khó"}
+_DIFFICULTY_BY_LABEL = {label: level for level, label in _DIFFICULTIES.items()}
+_STATES = {
+    RoomState.WAITING: "Đang chờ",
+    RoomState.COUNTDOWN: "Đếm ngược",
+    RoomState.RACING: "Đang đua",
+    RoomState.FINISHED: "Đã kết thúc",
+}
 
 
 class CreateRoomDialog(simpledialog.Dialog):
@@ -77,43 +91,306 @@ class CreateRoomDialog(simpledialog.Dialog):
 
 
 class RoomView(tk.Frame):
-    def __init__(self, parent: tk.Tk, snapshot: RoomSnapshot, *, identity_id: str,
-                 font_family: str, on_leave) -> None:
-        super().__init__(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+    """Tkinter waiting room (UI-06) showing members, READY states, and host difficulty."""
+
+    def __init__(
+        self,
+        parent: tk.Tk,
+        snapshot: RoomSnapshot,
+        *,
+        identity_id: str,
+        font_family: str,
+        on_leave: Callable[[], None],
+        on_ready: Callable[[bool], None] | None = None,
+        on_difficulty: Callable[[Difficulty], None] | None = None,
+    ) -> None:
+        super().__init__(parent, bg=BACKGROUND)
         self.room_id = snapshot.room_id
         self._identity_id = identity_id
+        self._family = font_family
+        self._on_leave = on_leave
+        self._on_ready = on_ready
+        self._on_difficulty = on_difficulty
+        self._snapshot = snapshot
+        self._busy = False
+        self._wait_after_id: str | None = None
+        self._wait_deadline_monotonic: float | None = None
+
         self.title = tk.StringVar(self)
         self.occupancy = tk.StringVar(self)
         self.message = tk.StringVar(self)
-        content = tk.Frame(self, bg=SURFACE)
-        content.pack(fill="both", expand=True, padx=24, pady=20)
-        header = tk.Frame(content, bg=SURFACE)
-        header.pack(fill="x")
-        tk.Label(header, textvariable=self.title, bg=SURFACE, fg=TEXT,
-                 font=(font_family, 22, "bold"), anchor="w").pack(side="left", fill="x", expand=True)
-        self.leave_button = ttk.Button(header, text="Rời phòng", command=on_leave, style="Secondary.TButton")
-        self.leave_button.pack(side="right")
-        tk.Label(content, textvariable=self.occupancy, bg=SURFACE, fg=MUTED,
-                 font=(font_family, 10), anchor="w").pack(fill="x", pady=(5, 14))
-        self.members = ttk.Treeview(content, columns=("name", "role"), show="headings",
-                                    style="Servers.Treeview", selectmode="none")
-        self.members.heading("name", text="Người chơi", anchor="w")
-        self.members.heading("role", text="Vai trò", anchor="w")
-        self.members.column("role", width=150, stretch=False)
-        self.members.pack(fill="both", expand=True)
-        tk.Label(content, textvariable=self.message, bg=SURFACE, fg=ERROR,
-                 font=(font_family, 10), anchor="w").pack(fill="x", pady=(8, 0))
+        self.difficulty_var = tk.StringVar(self)
+        self.difficulty_hint = tk.StringVar(self)
+        self.wait_status = tk.StringVar(self)
+        self.wait_hint = tk.StringVar(self)
+        self.ready_summary = tk.StringVar(self)
+
+        self._build()
         self.display(snapshot)
 
+    def _build(self) -> None:
+        self.columnconfigure(0, weight=3, uniform="room_cols")
+        self.columnconfigure(1, weight=2, uniform="room_cols")
+        self.rowconfigure(1, weight=1)
+
+        header = tk.Frame(self, bg=BACKGROUND)
+        header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 14))
+        heading = tk.Frame(header, bg=BACKGROUND)
+        heading.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            heading, textvariable=self.title, bg=BACKGROUND, fg=TEXT,
+            font=(self._family, 22, "bold"), anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            heading, textvariable=self.occupancy, bg=BACKGROUND, fg=MUTED,
+            font=(self._family, 10), anchor="w",
+        ).pack(fill="x", pady=(2, 0))
+        self.leave_button = ttk.Button(
+            header, text="Rời phòng", command=self._on_leave, style="Secondary.TButton",
+        )
+        self.leave_button.pack(side="right", anchor="n", pady=(4, 0))
+
+        left_card = tk.Frame(
+            self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1,
+        )
+        left_card.grid(row=1, column=0, sticky="nsew", padx=(0, 16))
+        left_body = tk.Frame(left_card, bg=SURFACE)
+        left_body.pack(fill="both", expand=True, padx=20, pady=18)
+
+        tk.Label(
+            left_body, text="Danh sách người chơi", bg=SURFACE, fg=TEXT,
+            font=(self._family, 13, "bold"), anchor="w",
+        ).pack(fill="x", pady=(0, 10))
+
+        table = tk.Frame(left_body, bg=SURFACE)
+        table.pack(fill="both", expand=True)
+        columns = (
+            ("name", "Người chơi", 120, 80, True),
+            ("role", "Vai trò", 85, 70, False),
+            ("ready", "Trạng thái", 100, 80, False),
+        )
+        self.members = ttk.Treeview(
+            table,
+            columns=[col[0] for col in columns],
+            show="headings",
+            style="Servers.Treeview",
+            selectmode="none",
+        )
+        for key, label, width, minwidth, stretch in columns:
+            self.members.heading(key, text=label, anchor="w")
+            self.members.column(key, width=width, minwidth=minwidth, stretch=stretch)
+        self.members.tag_configure("ready", foreground=SUCCESS)
+        self.members.tag_configure("not_ready", foreground=MUTED)
+        scrollbar = ttk.Scrollbar(table, orient="vertical", command=self.members.yview)
+        self.members.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.members.pack(side="left", fill="both", expand=True)
+
+        tk.Frame(left_body, bg=BORDER, height=1).pack(fill="x", pady=(14, 12))
+        diff_header = tk.Frame(left_body, bg=SURFACE)
+        diff_header.pack(fill="x")
+        tk.Label(
+            diff_header, text="Độ khó (Chủ phòng)", bg=SURFACE, fg=TEXT,
+            font=(self._family, 10, "bold"), anchor="w",
+        ).pack(side="left")
+        self.difficulty_picker = ttk.Combobox(
+            left_body,
+            textvariable=self.difficulty_var,
+            values=tuple(_DIFFICULTIES.values()),
+            state="readonly",
+        )
+        self.difficulty_picker.pack(fill="x", pady=(6, 4))
+        self.difficulty_picker.bind("<<ComboboxSelected>>", self._on_difficulty_selected)
+        tk.Label(
+            left_body, textvariable=self.difficulty_hint, bg=SURFACE, fg=MUTED,
+            font=(self._family, 9), anchor="w",
+        ).pack(fill="x")
+
+        right_card = tk.Frame(
+            self, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1,
+        )
+        right_card.grid(row=1, column=1, sticky="nsew")
+        right_body = tk.Frame(right_card, bg=SURFACE)
+        right_body.pack(fill="both", expand=True, padx=20, pady=18)
+
+        tk.Label(
+            right_body, text="TRẠNG THÁI CHỜ", bg=SURFACE, fg=MUTED,
+            font=(self._family, 9, "bold"), anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            right_body, textvariable=self.wait_status, bg=SURFACE, fg=BLUE,
+            font=(self._family, 24, "bold"), anchor="center",
+        ).pack(fill="x", pady=(14, 4))
+        wait_hint_label = tk.Label(
+            right_body, textvariable=self.wait_hint, bg=SURFACE, fg=MUTED,
+            font=(self._family, 10), anchor="center", justify="center", wraplength=180,
+        )
+        wait_hint_label.pack(fill="x", pady=(0, 14))
+        wait_hint_label.bind("<Configure>", lambda event: wait_hint_label.configure(wraplength=max(120, event.width)))
+
+        tk.Label(
+            right_body, textvariable=self.ready_summary, bg=SURFACE, fg=TEXT,
+            font=(self._family, 11, "bold"), anchor="w",
+        ).pack(fill="x", pady=(4, 12))
+
+        self.ready_button = ttk.Button(
+            right_body, text="Sẵn sàng", command=self._toggle_ready, style="Connect.TButton",
+        )
+        self.ready_button.pack(fill="x", pady=(0, 14))
+
+        tk.Frame(right_body, bg=BORDER, height=1).pack(fill="x", pady=(4, 12))
+        rule_hint = tk.Label(
+            right_body,
+            text=f"Phòng tự động đếm ngược khi tất cả sẵn sàng hoặc hết 30s (tối thiểu {MIN_ROOM_PLAYERS} người).",
+            bg=SURFACE, fg=MUTED, font=(self._family, 9), anchor="w", justify="left", wraplength=180,
+        )
+        rule_hint.pack(fill="x")
+        rule_hint.bind("<Configure>", lambda event: rule_hint.configure(wraplength=max(120, event.width)))
+
+        tk.Label(
+            self, textvariable=self.message, bg=BACKGROUND, fg=ERROR,
+            font=(self._family, 10), anchor="w",
+        ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+
+    @property
+    def snapshot(self) -> RoomSnapshot:
+        """Return the latest displayed room snapshot."""
+        return self._snapshot
+
+    def _current_member(self) -> RoomMember | None:
+        return next((m for m in self._snapshot.members if m.id == self._identity_id), None)
+
     def display(self, snapshot: RoomSnapshot) -> None:
+        """Render the authoritative room snapshot onto the waiting room widgets."""
+        self._snapshot = snapshot
+        self.room_id = snapshot.room_id
         self.title.set(snapshot.room_name)
-        difficulty = {Difficulty.EASY: "Dễ", Difficulty.MEDIUM: "Vừa", Difficulty.HARD: "Khó"}
-        self.occupancy.set(f"{len(snapshot.members)}/{snapshot.capacity} người · {difficulty[snapshot.difficulty]}")
+        self.occupancy.set(
+            f"{len(snapshot.members)}/{snapshot.capacity} người"
+            f" · {_DIFFICULTIES[snapshot.difficulty]} · {_STATES[snapshot.state]}"
+        )
+        self.difficulty_var.set(_DIFFICULTIES[snapshot.difficulty])
+
+        is_host = snapshot.host_id == self._identity_id
+        self.difficulty_hint.set(
+            "Đổi độ khó sẽ đặt lại trạng thái sẵn sàng của cả phòng."
+            if is_host else "Chỉ chủ phòng có thể thay đổi độ khó."
+        )
+
         self.members.delete(*self.members.get_children())
+        ready_count = 0
         for member in snapshot.members:
+            if member.ready:
+                ready_count += 1
             name = f"{member.name} (Bạn)" if member.id == self._identity_id else member.name
             role = "Chủ phòng" if member.id == snapshot.host_id else "Thành viên"
-            self.members.insert("", "end", values=(name, role))
+            ready_label = "Sẵn sàng" if member.ready else "Chưa sẵn sàng"
+            tag = "ready" if member.ready else "not_ready"
+            self.members.insert("", "end", values=(name, role, ready_label), tags=(tag,))
+
+        self.ready_summary.set(f"{ready_count}/{len(snapshot.members)} đã sẵn sàng")
+
+        if snapshot.state is RoomState.WAITING:
+            if snapshot.wait_remaining_ms is not None:
+                self._wait_deadline_monotonic = time.monotonic() + (snapshot.wait_remaining_ms / 1000.0)
+                seconds = max(0, math.ceil(snapshot.wait_remaining_ms / 1000))
+                self.wait_status.set(f"{seconds}s")
+                self.wait_hint.set("Tự động bắt đầu khi hết giờ hoặc tất cả sẵn sàng.")
+                self._schedule_wait_tick()
+            elif len(snapshot.members) < MIN_ROOM_PLAYERS:
+                self._cancel_wait_tick()
+                self.wait_status.set("Chờ người chơi")
+                self.wait_hint.set(f"Cần tối thiểu {MIN_ROOM_PLAYERS} người để bắt đầu.")
+            else:
+                self._cancel_wait_tick()
+                self.wait_status.set("Đang chờ")
+                self.wait_hint.set("Nhấn Sẵn sàng để chuẩn bị xuất phát.")
+        else:
+            self._cancel_wait_tick()
+            self.wait_status.set(_STATES[snapshot.state])
+            self.wait_hint.set("Phòng không nhận thay đổi sẵn sàng ở trạng thái hiện tại.")
+
+        me = self._current_member()
+        is_ready = me is not None and me.ready
+        self.ready_button.configure(
+            text="Hủy sẵn sàng" if is_ready else "Sẵn sàng",
+            style="Secondary.TButton" if is_ready else "Connect.TButton",
+        )
+        self._sync_controls()
+
+    def apply_ready(self, ready: bool) -> None:
+        """Apply a confirmed READY/UNREADY state locally until ROOM_UPDATE arrives."""
+        members = tuple(
+            replace(member, ready=ready) if member.id == self._identity_id else member
+            for member in self._snapshot.members
+        )
+        self.display(replace(self._snapshot, members=members))
+
+    def reset_difficulty_selection(self) -> None:
+        """Restore the combobox to the snapshot's confirmed difficulty."""
+        self.difficulty_var.set(_DIFFICULTIES[self._snapshot.difficulty])
 
     def set_busy(self, busy: bool) -> None:
-        self.leave_button.configure(state="disabled" if busy else "normal")
+        """Enable or disable interactive controls while a network request is in flight."""
+        self._busy = busy
+        self._sync_controls()
+
+    def _sync_controls(self) -> None:
+        waiting = self._snapshot.state is RoomState.WAITING
+        is_host = self._snapshot.host_id == self._identity_id
+        me = self._current_member()
+        self.leave_button.configure(state="disabled" if self._busy else "normal")
+        self.ready_button.configure(
+            state="normal" if (not self._busy and waiting and me is not None) else "disabled"
+        )
+        self.difficulty_picker.configure(
+            state="readonly" if (not self._busy and waiting and is_host) else "disabled"
+        )
+
+    def destroy(self) -> None:
+        self._cancel_wait_tick()
+        super().destroy()
+
+    def _schedule_wait_tick(self) -> None:
+        if self._wait_after_id is not None:
+            return
+        self._wait_after_id = self.after(250, self._tick_wait_timer)
+
+    def _cancel_wait_tick(self) -> None:
+        self._wait_deadline_monotonic = None
+        if self._wait_after_id is not None:
+            self.after_cancel(self._wait_after_id)
+            self._wait_after_id = None
+
+    def _tick_wait_timer(self) -> None:
+        self._wait_after_id = None
+        if self._wait_deadline_monotonic is None or self._snapshot.state is not RoomState.WAITING:
+            return
+        remaining = max(0, math.ceil(self._wait_deadline_monotonic - time.monotonic()))
+        self.wait_status.set(f"{remaining}s")
+        if remaining > 0:
+            self._schedule_wait_tick()
+
+    def _toggle_ready(self) -> None:
+        if self._busy or self._snapshot.state is not RoomState.WAITING:
+            return
+        me = self._current_member()
+        if me is None or self._on_ready is None:
+            return
+        self.message.set("")
+        self._on_ready(not me.ready)
+
+    def _on_difficulty_selected(self, _event: tk.Event) -> None:
+        chosen = _DIFFICULTY_BY_LABEL.get(self.difficulty_var.get())
+        if (
+            self._busy
+            or chosen is None
+            or chosen is self._snapshot.difficulty
+            or self._snapshot.state is not RoomState.WAITING
+            or self._snapshot.host_id != self._identity_id
+            or self._on_difficulty is None
+        ):
+            self.reset_difficulty_selection()
+            return
+        self.message.set("")
+        self._on_difficulty(chosen)

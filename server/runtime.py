@@ -4,12 +4,19 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from threading import Event, Thread
 from uuid import uuid4
 
 from common.commands import ClientCommand, ServerMessage
-from common.constants import HEARTBEAT_INTERVAL_SECONDS, HEARTBEAT_TIMEOUT_SECONDS, PROTOCOL_VERSION
-from common.enums import ActivityState, ConnectionState, Difficulty, Role, RoomType
+from common.constants import (
+    COUNTDOWN_SECONDS, HEARTBEAT_INTERVAL_SECONDS, HEARTBEAT_TIMEOUT_SECONDS,
+    MIN_ROOM_PLAYERS, PROTOCOL_VERSION, RACE_TIMEOUT_SECONDS, READY_TIMEOUT_SECONDS,
+)
+from common.enums import (
+    ActivityState, ConnectionState, Difficulty, PersistenceState, RaceState, Role, RoomState,
+    RoomType,
+)
 from common.error_codes import ErrorCode
 from common.models import RoomMember
 from common.validators import DEFAULT_PAGE_SIZE, USERNAME, canonical_name
@@ -24,18 +31,31 @@ from server.application.event_publisher import Audience, EventPublisher
 from server.application.events import ApplicationEvent, EventDraft, EventType, TimerPayload
 from server.application.lifecycle import ApplicationLifecycle, POLL_INTERVAL
 from server.application.network_adapter import NetworkAdapter
+from server.application.scheduler import Scheduler
 from server.application.session_registry import SessionRegistry
 from server.application.worker_pool import (
     BackgroundWorkerPool, JobDraft, JobSubmitStatus, WorkerJob, WorkerJobRejected,
 )
 from server.business.auth.passwords import PASSWORD_ITERATIONS, derive_password, verify_password
 from server.business.lobby.lobby_service import LobbyService
+from server.business.race.models import RaceSession
+from server.business.race.progress_service import RACE_BATCH_INTERVAL_NS, ProgressService
+from server.business.race.race_engine import (
+    CountdownTickEffect, FinishEffect, RaceCancelledEffect, RaceEngine, RaceFinishedEffect,
+    RaceStartedEffect,
+)
+from server.business.race.text_provider import TextProvider
 from server.business.room.room_registry import RoomRegistry
 from server.business.room.room_service import RoomService
 from server.config import ServerConfig
 from server.network.udp_discovery import UDPDiscoveryServer
+from server.persistence.db_writer import DbWriter
+from server.persistence.jobs import PlayerResultRecord, RacePersistenceJob
 from server.repositories.account_repository import (
     AccountConstraintViolation, AccountRepository, AccountStoreUnavailable,
+)
+from server.repositories.race_repository import (
+    RaceConstraintViolation, RaceRepository, RaceStoreUnavailable,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -47,7 +67,12 @@ STARTUP_TIMEOUT_SECONDS = 5.0
 DIAGNOSTIC_MODE = "NETWORK_SMOKE_TEST"
 NANOSECONDS_PER_SECOND = 1_000_000_000
 HEARTBEAT_TICK_NS = 100_000_000
+COUNTDOWN_TICK_NS = 1_000_000_000
 HEARTBEAT_TIMER = "HEARTBEAT"
+ROOM_WAIT_TIMER = "ROOM_WAIT"
+RACE_COUNTDOWN_TIMER = "RACE_COUNTDOWN"
+RACE_TIMEOUT_TIMER = "RACE_TIMEOUT"
+RACE_BATCH_TIMER = "RACE_BATCH"
 
 
 def hello_data() -> dict[str, str]:
@@ -80,11 +105,21 @@ class ServerRuntime:
     """Run the VTRP diagnostic or account application on the coordinator."""
 
     def __init__(
-        self, config: ServerConfig, *, clock_ns: Callable[[], int] = time.monotonic_ns,
+        self,
+        config: ServerConfig,
+        *,
+        clock_ns: Callable[[], int] = time.monotonic_ns,
+        text_provider: TextProvider | None = None,
+        wait_timeout_seconds: float = READY_TIMEOUT_SECONDS,
+        countdown_seconds: int = COUNTDOWN_SECONDS,
+        race_timeout_seconds: float = RACE_TIMEOUT_SECONDS,
+        progress_interval_ns: int = RACE_BATCH_INTERVAL_NS,
+        race_repository: RaceRepository | None = None,
     ) -> None:
         self._config = config
         self._clock_ns = clock_ns
         self._admission = EventAdmission(clock_ns=clock_ns)
+        self._scheduler = Scheduler(self._admission, clock_ns=clock_ns)
         self.network = NetworkAdapter(config, self._admission)
         self._discovery: UDPDiscoveryServer | None = None
         self._threads: list[Thread] = []
@@ -92,6 +127,16 @@ class ServerRuntime:
         self._shutdown_requested = Event()
         self.ready = Event()
         self._accounts = AccountRepository() if config.postgres_accounts else None
+        self._custom_text_provider = text_provider is not None
+        self._race_repo = (
+            race_repository if race_repository is not None
+            else (RaceRepository() if config.postgres_accounts else None)
+        )
+        self._db_writer = (
+            DbWriter(self._admission, self._race_repo.save_race_results)
+            if self._race_repo is not None else None
+        )
+        self._pending_persistence: dict[str, RacePersistenceJob] = {}
         self._pending_accounts: dict[str, _PendingAccountRequest] = {}
         self._reserved_names: set[str] = set()
         self._heartbeats: dict[str, _Heartbeat] = {}
@@ -99,6 +144,9 @@ class ServerRuntime:
         self._pong_timeout_ns = int(HEARTBEAT_TIMEOUT_SECONDS * NANOSECONDS_PER_SECOND)
         self._heartbeat_tick_pending = Event()
         self._next_heartbeat_tick_ns = 0
+        self._progress_interval_ns = progress_interval_ns
+        self._pending_started_race: RaceSession | None = None
+        self._pending_finish_effect: FinishEffect | None = None
 
         handlers = {
             EventType.CONNECTED: self._on_connected,
@@ -108,13 +156,20 @@ class ServerRuntime:
             EventType.SHUTDOWN: self._on_shutdown,
             EventType.TIMER: self._on_timer,
             EventType.WORKER_COMPLETED: self._on_account_completed,
-            EventType.PERSISTENCE_COMPLETED: self._unexpected_event,
+            EventType.PERSISTENCE_COMPLETED: self._on_persistence_completed,
         }
         self._coordinator = ApplicationCoordinator(self._admission, handlers)
         self._sessions = SessionRegistry(assert_owner=self._coordinator.assert_owner_thread)
         self._rooms = RoomRegistry(assert_owner=self._coordinator.assert_owner_thread)
         self._lobby = LobbyService(self._rooms)
-        self._room_service = RoomService(self._rooms)
+        self._room_service = RoomService(self._rooms, wait_timeout_seconds=wait_timeout_seconds)
+        self._texts = text_provider if text_provider is not None else TextProvider()
+        self._progress_service = ProgressService()
+        self._race_engine = RaceEngine(
+            countdown_seconds=countdown_seconds,
+            race_timeout_seconds=race_timeout_seconds,
+            assert_owner=self._coordinator.assert_owner_thread,
+        )
         self._account_worker = None
         if self._accounts is not None:
             self._account_worker = BackgroundWorkerPool(
@@ -161,6 +216,10 @@ class ServerRuntime:
                 ClientCommand.READY: self._ready,
                 ClientCommand.UNREADY: self._unready,
                 ClientCommand.SET_DIFFICULTY: self._set_difficulty,
+                ClientCommand.REPLAY: self._replay,
+                ClientCommand.PROGRESS: self._progress,
+                ClientCommand.FINISH: self._finish,
+                ClientCommand.GET_RESULT: self._get_result,
             }
             if self._account_worker is not None:
                 routes[ClientCommand.REGISTER] = self._register
@@ -188,23 +247,36 @@ class ServerRuntime:
         room = self._room_service.room_for(identity.session_id)
         if room is None:
             return identity
+        participant = self._race_engine.participant_for(room.room_id, identity.session_id)
+        race = self._race_engine.race_for_room(room.room_id) if participant is not None else None
         return replace(
-            identity, activity=ActivityState.IN_ROOM, room_id=room.room_id,
-            room_state=room.state, is_host=room.host_id == identity.session_id,
+            identity,
+            activity=ActivityState.IN_ROOM,
+            room_id=room.room_id,
+            room_state=room.state,
+            is_host=room.host_id == identity.session_id,
+            race_id=race.race_id if race is not None else None,
+            participant_state=participant.state if participant is not None else None,
         )
 
     def _resolve_audience(
-        self, audience: Audience, room_id: str | None, _message: ServerMessage,
+        self, audience: Audience, resource_id: str | None, _message: ServerMessage,
     ) -> tuple[str, ...]:
-        if audience is not Audience.ROOM or room_id is None:
+        if resource_id is None:
             return ()
-        room = self._rooms.get(room_id)
-        if room is None:
+        if audience is Audience.ROOM:
+            room = self._rooms.get(resource_id)
+            if room is None:
+                return ()
+            session_ids = tuple(member.id for member in room.snapshot.members)
+        elif audience is Audience.RACE:
+            session_ids = self._race_engine.audience_ids(resource_id)
+        else:
             return ()
         return tuple(
             identity.connection_id
-            for member in room.snapshot.members
-            if (identity := self._sessions.lookup_session(member.id)) is not None
+            for session_id in session_ids
+            if (identity := self._sessions.lookup_session(session_id)) is not None
         )
 
     def _publish_command_result(self, result: DispatchResult) -> None:
@@ -212,14 +284,33 @@ class ServerRuntime:
         if result.outcome.status is not DispatchStatus.OK:
             return
         command = result.context.command
-        if command is ClientCommand.JOIN:
+        if command in (ClientCommand.JOIN, ClientCommand.REPLAY):
             snapshot = result.outcome.copy_data()
             self._publisher.publish_room(snapshot["room_id"], ServerMessage.ROOM_UPDATE, snapshot)
         elif command in _ROOM_CHANGING_COMMANDS:
+            if self._pending_started_race is not None:
+                race = self._pending_started_race
+                self._pending_started_race = None
+                self._broadcast_countdown_started(race, now_ns=result.context.received_at_ns)
+                return
             # These replies are small (ready flag / room snapshot); the whole room gets the new snapshot.
             room = self._room_service.room_for(self._room_member(result.context.connection_id).id)
             if room is not None:
-                self._publisher.publish_room(room.room_id, ServerMessage.ROOM_UPDATE, room.to_payload())
+                snapshot = self._room_service.snapshot_at(room.room_id, result.context.received_at_ns) or room
+                self._publisher.publish_room(room.room_id, ServerMessage.ROOM_UPDATE, snapshot.to_payload())
+        elif command is ClientCommand.FINISH and self._pending_finish_effect is not None:
+            effect = self._pending_finish_effect
+            self._pending_finish_effect = None
+            if effect.race_finished is not None:
+                self._finalize_finished_race(effect.race_finished)
+            else:
+                race = self._race_engine.race_by_id(effect.race_id)
+                if race is not None and race.state is RaceState.RACING:
+                    self._publisher.publish_race(
+                        race.race_id,
+                        ServerMessage.RACE,
+                        self._progress_service.build_snapshot(race).to_payload(),
+                    )
 
     def _hello(self, context: CommandContext) -> CommandOutcome:
         if context.payload.body["version"] != PROTOCOL_VERSION:
@@ -280,22 +371,46 @@ class ServerRuntime:
 
     def _join_room(self, context: CommandContext) -> CommandOutcome:
         body = context.payload.body
+        room_id = body["room_id"]
+        had_wait_timer = self._room_service.wait_deadline_ns(room_id) is not None
         snapshot = self._room_service.join(
-            self._room_member(context.connection_id), body["room_id"], body.get("password"),
+            self._room_member(context.connection_id),
+            room_id,
+            body.get("password"),
+            now_ns=context.received_at_ns,
         )
+        if not had_wait_timer and self._room_service.wait_deadline_ns(room_id) is not None:
+            self._schedule_room_wait(room_id, context.received_at_ns)
         return CommandOutcome.ok(snapshot.to_payload())
 
     def _get_room(self, context: CommandContext) -> CommandOutcome:
         member = self._room_member(context.connection_id)
         room = self._room_service.room_for(member.id)
-        return CommandOutcome.ok(room.to_payload())
+        snapshot = self._room_service.snapshot_at(room.room_id, context.received_at_ns) or room
+        return CommandOutcome.ok(snapshot.to_payload())
 
     def _leave_room(self, context: CommandContext) -> CommandOutcome:
-        self._remove_room_membership(self._room_member(context.connection_id).id)
+        self._remove_room_membership(
+            self._room_member(context.connection_id).id,
+            reason="LEFT_ROOM",
+            now_ns=context.received_at_ns,
+        )
         return CommandOutcome.ok({})
 
     def _ready(self, context: CommandContext) -> CommandOutcome:
-        self._room_service.set_ready(self._room_member(context.connection_id).id, True)
+        member_id = self._room_member(context.connection_id).id
+        updated = self._room_service.set_ready(member_id, True)
+        if self._room_service.should_auto_start(updated.room_id):
+            text = self._texts.select_random(updated.difficulty)
+            if text is None:
+                self._room_service.set_ready(member_id, False)
+                raise CommandRejected(ErrorCode.NO_AVAILABLE_TEXT)
+            self._scheduler.cancel(timer_kind=ROOM_WAIT_TIMER, target_id=updated.room_id)
+            race = self._race_engine.start_countdown(
+                updated, text, identities=self._room_identities(updated),
+            )
+            self._room_service.begin_countdown(updated.room_id)
+            self._pending_started_race = race
         return CommandOutcome.ok({"ready": True})
 
     def _unready(self, context: CommandContext) -> CommandOutcome:
@@ -307,12 +422,137 @@ class ServerRuntime:
             self._room_member(context.connection_id).id,
             Difficulty(context.payload.body["difficulty"]),
         )
+        current = self._room_service.snapshot_at(snapshot.room_id, context.received_at_ns) or snapshot
+        return CommandOutcome.ok(current.to_payload())
+
+    def _replay(self, context: CommandContext) -> CommandOutcome:
+        member_id = self._room_member(context.connection_id).id
+        snapshot = self._room_service.replay(member_id, now_ns=context.received_at_ns)
+        self._race_engine.clear_room(snapshot.room_id)
+        if self._room_service.wait_deadline_ns(snapshot.room_id) is not None:
+            self._schedule_room_wait(snapshot.room_id, context.received_at_ns)
         return CommandOutcome.ok(snapshot.to_payload())
 
-    def _remove_room_membership(self, session_id: str | None) -> None:
-        room = self._room_service.leave(session_id)
+    def _progress(self, context: CommandContext) -> CommandOutcome:
+        member_id = self._room_member(context.connection_id).id
+        body = context.payload.body
+        race = self._race_engine.race_by_id(body["race_id"])
+        self._progress_service.record_progress(
+            race,
+            member_id,
+            body["correct_chars"],
+            now_ns=context.received_at_ns,
+        )
+        return CommandOutcome.no_reply()
+
+    def _finish(self, context: CommandContext) -> CommandOutcome:
+        member_id = self._room_member(context.connection_id).id
+        body = context.payload.body
+        effect = self._race_engine.submit_finish(
+            body["race_id"],
+            member_id,
+            body["content"],
+            received_at_ns=context.received_at_ns,
+        )
+        self._pending_finish_effect = effect
+        item = effect.result_item
+        return CommandOutcome.ok({
+            "race_id": effect.race_id,
+            "status": item.status.value,
+            "rank": item.rank,
+            "wpm": item.wpm,
+            "accuracy": item.accuracy,
+            "duration_ms": item.duration_ms,
+        })
+
+    def _get_result(self, context: CommandContext) -> CommandOutcome:
+        member_id = self._room_member(context.connection_id).id
+        snapshot = self._race_engine.get_result(context.payload.body["race_id"], member_id)
+        return CommandOutcome.ok(snapshot.to_payload())
+
+    def _room_identities(self, snapshot) -> dict[str, tuple[Role, int | None]]:
+        identities: dict[str, tuple[Role, int | None]] = {}
+        for member in snapshot.members:
+            auth = self._sessions.lookup_session(member.id)
+            role = auth.role if auth is not None and auth.role is not None else Role.GUEST
+            identities[member.id] = (role, self._sessions.account_id_for_session(member.id))
+        return identities
+
+    def _schedule_room_wait(self, room_id: str, base_ns: int) -> None:
+        deadline_ns = self._room_service.wait_deadline_ns(room_id)
+        if deadline_ns is None:
+            return
+        self._scheduler.schedule(
+            timer_kind=ROOM_WAIT_TIMER,
+            target_id=room_id,
+            generation=self._room_service.wait_generation(room_id),
+            delay_ns=max(0, deadline_ns - base_ns),
+            base_ns=base_ns,
+        )
+
+    def _broadcast_countdown_started(self, race: RaceSession, *, now_ns: int) -> None:
+        room = self._room_service.snapshot_at(race.room_id, now_ns)
         if room is not None:
             self._publisher.publish_room(room.room_id, ServerMessage.ROOM_UPDATE, room.to_payload())
+        self._publisher.publish_race(
+            race.race_id,
+            ServerMessage.TEXT,
+            {
+                "race_id": race.race_id,
+                "text_version_id": race.text.text_version_id,
+                "content": race.text.content,
+                "char_count": race.text.char_count,
+            },
+        )
+        self._publisher.publish_race(
+            race.race_id,
+            ServerMessage.COUNTDOWN,
+            {"race_id": race.race_id, "seconds": race.countdown_remaining},
+        )
+        self._scheduler.schedule(
+            timer_kind=RACE_COUNTDOWN_TIMER,
+            target_id=race.race_id,
+            generation=race.generation,
+            delay_ns=COUNTDOWN_TICK_NS,
+            base_ns=now_ns,
+        )
+
+    def _remove_room_membership(
+        self, session_id: str | None, *, reason: str = "DISCONNECTED", now_ns: int | None = None,
+    ) -> None:
+        current_room = self._room_service.room_for(session_id)
+        if current_room is None or session_id is None:
+            return
+        room_id = current_room.room_id
+        effect = self._race_engine.handle_member_removed(room_id, session_id, reason=reason)
+        if isinstance(effect, RaceCancelledEffect):
+            self._scheduler.cancel(timer_kind=RACE_COUNTDOWN_TIMER, target_id=effect.race_id)
+            self._room_service.cancel_countdown(room_id)
+            room = self._room_service.leave(session_id, now_ns=now_ns)
+            self._publisher.publish_race(
+                effect.race_id,
+                ServerMessage.RACE_CANCELLED,
+                {"race_id": effect.race_id, "reason": effect.reason},
+            )
+            if room is not None:
+                self._publisher.publish_room(room.room_id, ServerMessage.ROOM_UPDATE, room.to_payload())
+            return
+        if isinstance(effect, RaceFinishedEffect):
+            room = self._room_service.finish_race(room_id)
+            room = self._room_service.leave(session_id, now_ns=now_ns)
+            self._finalize_finished_race(effect, publish_room=room is not None)
+            if room is None:
+                self._race_engine.clear_room(room_id)
+            return
+
+        room = self._room_service.leave(session_id, now_ns=now_ns)
+        if room is None:
+            self._scheduler.cancel(timer_kind=ROOM_WAIT_TIMER, target_id=room_id)
+            self._race_engine.clear_room(room_id)
+            return
+        if room.state is RoomState.WAITING and self._room_service.wait_deadline_ns(room_id) is None:
+            self._scheduler.cancel(timer_kind=ROOM_WAIT_TIMER, target_id=room_id)
+        self._publisher.publish_room(room.room_id, ServerMessage.ROOM_UPDATE, room.to_payload())
 
     def _register(self, context: CommandContext) -> CommandOutcome:
         username = canonical_name(context.payload.body["username"])
@@ -329,11 +569,15 @@ class ServerRuntime:
     def _logout(self, context: CommandContext) -> CommandOutcome:
         identity = self._sessions.lookup_connection(context.connection_id)
         self._sessions.logout(context.connection_id)
-        self._remove_room_membership(identity.session_id)
+        self._remove_room_membership(
+            identity.session_id, reason="LOGOUT", now_ns=context.received_at_ns,
+        )
         return CommandOutcome.ok({})
 
     def _quit(self, context: CommandContext) -> CommandOutcome:
-        self._forget_connection(context.connection_id)
+        self._forget_connection(
+            context.connection_id, reason="QUIT", now_ns=context.received_at_ns,
+        )
         return CommandOutcome.ok({})
 
     def _pong(self, context: CommandContext) -> CommandOutcome:
@@ -471,13 +715,19 @@ class ServerRuntime:
         self._sessions.connected(event.connection_id)
 
     def _on_disconnect(self, event: ApplicationEvent) -> None:
-        self._forget_connection(event.connection_id)
+        self._forget_connection(
+            event.connection_id, reason="DISCONNECTED", now_ns=event.received_at_ns,
+        )
 
-    def _forget_connection(self, connection_id: str) -> None:
+    def _forget_connection(
+        self, connection_id: str, *, reason: str = "DISCONNECTED", now_ns: int | None = None,
+    ) -> None:
         self._heartbeats.pop(connection_id, None)
         identity = self._sessions.disconnected(connection_id)
         if identity is not None:
-            self._remove_room_membership(identity.session_id)
+            self._remove_room_membership(
+                identity.session_id, reason=reason, now_ns=now_ns,
+            )
 
     def _close(self, connection_id: str, reason: str) -> None:
         # Suppress queued commands while the supervisor closes the socket.
@@ -531,24 +781,203 @@ class ServerRuntime:
             self._heartbeat_tick_pending.clear()
 
     def _on_timer(self, event: ApplicationEvent) -> None:
-        if event.payload.timer_kind != HEARTBEAT_TIMER:
-            self._unexpected_event(event)
-        try:
-            now_ns = event.received_at_ns
-            for connection_id, heartbeat in tuple(self._heartbeats.items()):
-                if now_ns >= heartbeat.expires_at_ns:
-                    LOGGER.info("Heartbeat timeout: id=%s", connection_id)
-                    self._close(connection_id, "Heartbeat timeout")
-                elif now_ns >= heartbeat.next_ping_ns:
-                    ping_id = uuid4().hex
-                    heartbeat.next_ping_ns = self._clock_ns() + self._ping_interval_ns
-                    report = self._publisher.publish_unicast(
-                        connection_id, ServerMessage.PING, {"ping_id": ping_id},
-                    )
-                    if report.queued_count:
-                        self._sessions.set_pending_ping(connection_id, ping_id)
-        finally:
-            self._heartbeat_tick_pending.clear()
+        payload = event.payload
+        if payload.timer_kind == HEARTBEAT_TIMER:
+            try:
+                now_ns = event.received_at_ns
+                for connection_id, heartbeat in tuple(self._heartbeats.items()):
+                    if now_ns >= heartbeat.expires_at_ns:
+                        LOGGER.info("Heartbeat timeout: id=%s", connection_id)
+                        self._close(connection_id, "Heartbeat timeout")
+                    elif now_ns >= heartbeat.next_ping_ns:
+                        ping_id = uuid4().hex
+                        heartbeat.next_ping_ns = self._clock_ns() + self._ping_interval_ns
+                        report = self._publisher.publish_unicast(
+                            connection_id, ServerMessage.PING, {"ping_id": ping_id},
+                        )
+                        if report.queued_count:
+                            self._sessions.set_pending_ping(connection_id, ping_id)
+            finally:
+                self._heartbeat_tick_pending.clear()
+            return
+
+        if payload.timer_kind == ROOM_WAIT_TIMER:
+            self._handle_room_wait_timer(payload, now_ns=event.received_at_ns)
+            return
+
+        if payload.timer_kind == RACE_COUNTDOWN_TIMER:
+            self._handle_countdown_timer(payload, now_ns=event.received_at_ns)
+            return
+
+        if payload.timer_kind == RACE_TIMEOUT_TIMER:
+            self._handle_race_timeout_timer(payload)
+            return
+
+        if payload.timer_kind == RACE_BATCH_TIMER:
+            self._handle_race_batch_timer(payload, now_ns=event.received_at_ns)
+            return
+
+        self._unexpected_event(event)
+
+    def _handle_room_wait_timer(self, payload: TimerPayload, *, now_ns: int) -> None:
+        room_id = payload.target_id
+        room_entry = self._rooms.get(room_id)
+        if room_entry is None:
+            return
+        snapshot = room_entry.snapshot
+        if (
+            snapshot.state is not RoomState.WAITING
+            or self._room_service.wait_generation(room_id) != payload.generation
+            or len(snapshot.members) < MIN_ROOM_PLAYERS
+        ):
+            return
+        text = self._texts.select_random(snapshot.difficulty)
+        if text is None:
+            LOGGER.warning("No active text for difficulty=%s; room=%s stays WAITING",
+                           snapshot.difficulty.value, room_id)
+            self._room_service.clear_wait_timer(room_id)
+            current = self._room_service.snapshot_at(room_id, now_ns) or snapshot
+            self._publisher.publish_room(room_id, ServerMessage.ROOM_UPDATE, current.to_payload())
+            return
+        race = self._race_engine.start_countdown(
+            snapshot, text, identities=self._room_identities(snapshot),
+        )
+        self._room_service.begin_countdown(room_id)
+        self._broadcast_countdown_started(race, now_ns=now_ns)
+
+    def _handle_countdown_timer(self, payload: TimerPayload, *, now_ns: int) -> None:
+        effect = self._race_engine.advance_countdown(
+            payload.target_id, payload.generation, now_ns=now_ns,
+        )
+        if isinstance(effect, CountdownTickEffect):
+            self._publisher.publish_race(
+                effect.race_id,
+                ServerMessage.COUNTDOWN,
+                {"race_id": effect.race_id, "seconds": effect.seconds},
+            )
+            self._scheduler.schedule(
+                timer_kind=RACE_COUNTDOWN_TIMER,
+                target_id=effect.race_id,
+                generation=effect.generation,
+                delay_ns=COUNTDOWN_TICK_NS,
+                base_ns=now_ns,
+            )
+        elif isinstance(effect, RaceStartedEffect):
+            room = self._room_service.begin_racing(effect.room_id)
+            if room is not None:
+                self._publisher.publish_room(room.room_id, ServerMessage.ROOM_UPDATE, room.to_payload())
+            self._publisher.publish_race(
+                effect.race_id,
+                ServerMessage.GO,
+                {"race_id": effect.race_id, "time_limit": effect.time_limit},
+            )
+            self._scheduler.schedule(
+                timer_kind=RACE_TIMEOUT_TIMER,
+                target_id=effect.race_id,
+                generation=effect.generation,
+                delay_ns=int(self._race_engine.race_timeout_seconds * NANOSECONDS_PER_SECOND),
+                base_ns=now_ns,
+            )
+            self._scheduler.schedule(
+                timer_kind=RACE_BATCH_TIMER,
+                target_id=effect.race_id,
+                generation=effect.generation,
+                delay_ns=self._progress_interval_ns,
+                base_ns=now_ns,
+            )
+
+    def _handle_race_batch_timer(self, payload: TimerPayload, *, now_ns: int) -> None:
+        race = self._race_engine.race_by_id(payload.target_id)
+        if race is None or race.state is not RaceState.RACING or race.generation != payload.generation:
+            return
+        self._publisher.publish_race(
+            race.race_id,
+            ServerMessage.RACE,
+            self._progress_service.build_snapshot(race).to_payload(),
+        )
+        self._scheduler.schedule(
+            timer_kind=RACE_BATCH_TIMER,
+            target_id=race.race_id,
+            generation=race.generation,
+            delay_ns=self._progress_interval_ns,
+            base_ns=now_ns,
+        )
+
+    def _handle_race_timeout_timer(self, payload: TimerPayload) -> None:
+        effect = self._race_engine.handle_timeout(payload.target_id, payload.generation)
+        if effect is None:
+            return
+        self._finalize_finished_race(effect)
+
+    def _finalize_finished_race(
+        self, effect: RaceFinishedEffect, *, publish_room: bool = True,
+    ) -> None:
+        self._scheduler.cancel(timer_kind=RACE_TIMEOUT_TIMER, target_id=effect.race_id)
+        self._scheduler.cancel(timer_kind=RACE_BATCH_TIMER, target_id=effect.race_id)
+        self._progress_service.clear_race(effect.race_id)
+        room = self._room_service.finish_race(effect.room_id)
+        if publish_room and room is not None:
+            self._publisher.publish_room(room.room_id, ServerMessage.ROOM_UPDATE, room.to_payload())
+        self._publisher.publish_race(
+            effect.race_id, ServerMessage.RESULT, effect.results.to_payload(),
+        )
+        self._persist_finished_race(effect.race_id)
+
+    def _persist_finished_race(self, race_id: str) -> None:
+        if self._db_writer is None:
+            return
+        race = self._race_engine.race_by_id(race_id)
+        if race is None:
+            return
+        player_records = tuple(
+            PlayerResultRecord(
+                session_id=participant.session_id,
+                account_id=participant.account_id,
+                status=participant.state,
+                rank=participant.rank,
+                correct_chars=participant.correct_chars,
+                duration_ns=participant.duration_ns,
+                finished_at=participant.finished_at_utc,
+                dnf_reason=participant.dnf_reason,
+            )
+            for participant in race.participants.values()
+            if participant.role is Role.PLAYER and participant.account_id is not None
+        )
+        if not player_records:
+            return
+        now_utc = datetime.now(UTC)
+        job = RacePersistenceJob(
+            job_id=uuid4().hex,
+            race_id=race.race_id,
+            text_version_id=race.text.text_version_id,
+            started_at=race.started_at_utc or now_utc,
+            ended_at=race.ended_at_utc or now_utc,
+            participant_count=len(race.participants),
+            end_reason=race.end_reason or "ALL_TERMINAL",
+            player_results=player_records,
+            player_session_ids=tuple(record.session_id for record in player_records),
+        )
+        self._pending_persistence[job.job_id] = job
+        if not self._db_writer.submit(job):
+            del self._pending_persistence[job.job_id]
+            self._notify_save_status(job, PersistenceState.FAILED)
+
+    def _on_persistence_completed(self, event: ApplicationEvent) -> None:
+        completion = event.payload
+        job = self._pending_persistence.pop(completion.job_id, None)
+        if job is None:
+            return
+        status = PersistenceState.SAVED if completion.succeeded else PersistenceState.FAILED
+        self._notify_save_status(job, status)
+
+    def _notify_save_status(self, job: RacePersistenceJob, status: PersistenceState) -> None:
+        payload = {"race_id": job.race_id, "status": status.value}
+        for session_id in job.player_session_ids:
+            identity = self._sessions.lookup_session(session_id)
+            if identity is not None:
+                self._publisher.publish_unicast(
+                    identity.connection_id, ServerMessage.SAVE_STATUS, payload,
+                )
 
     @staticmethod
     def _unexpected_event(event: ApplicationEvent) -> None:
@@ -582,6 +1011,23 @@ class ServerRuntime:
             except (AccountStoreUnavailable, AccountConstraintViolation):
                 LOGGER.error("Could not initialize PostgreSQL accounts. Check connection settings and schema.")
                 raise
+        if self._race_repo is not None:
+            try:
+                self._race_repo.initialize()
+                if not self._custom_text_provider:
+                    passages = self._race_repo.load_active_passages()
+                    if passages:
+                        self._texts = TextProvider(passages)
+            except (RaceStoreUnavailable, RaceConstraintViolation):
+                LOGGER.error("Could not initialize PostgreSQL texts and race tables.")
+                raise
+        if self._db_writer is not None:
+            self._db_writer.start()
+            if not self._db_writer.ready.wait(STARTUP_TIMEOUT_SECONDS):
+                raise RuntimeError("DB writer failed to become ready")
+        self._scheduler.start()
+        if not self._scheduler.ready.wait(STARTUP_TIMEOUT_SECONDS):
+            raise RuntimeError("Scheduler service failed to become ready")
         self._start_service("TCP", self.network.serve_forever, self.network.server.ready)
         if self._config.udp_port is not None:
             _, tcp_port = self.network.server.bound_address
@@ -598,14 +1044,23 @@ class ServerRuntime:
         self.network.stop_ingress()
         if self._discovery is not None:
             self._discovery.stop()
+        self._scheduler.stop_ingress()
 
     def _quiesce_producers(self, timeout: float) -> bool:
         self.network.stop()
+        self._scheduler.stop()
+        if self._db_writer is not None:
+            self._db_writer.stop()
         deadline = time.monotonic() + timeout
         for thread in self._threads:
             if thread.ident is not None:
                 thread.join(max(0.0, deadline - time.monotonic()))
-        return not any(thread.is_alive() for thread in self._threads)
+        scheduler_quiesced = self._scheduler.join(max(0.0, deadline - time.monotonic()))
+        db_quiesced = (
+            self._db_writer.join(max(0.0, deadline - time.monotonic()))
+            if self._db_writer is not None else True
+        )
+        return scheduler_quiesced and db_quiesced and not any(thread.is_alive() for thread in self._threads)
 
     def request_shutdown(self) -> None:
         """Wake the supervisor and stop on its thread."""

@@ -9,15 +9,22 @@ from tkinter import font, ttk
 from client.features.auth.controller import AuthController, AuthIdentity
 from client.features.auth.view import AuthView
 from client.features.connection.controller import ConnectionController, ConnectionInfo
-from client.features.lobby.controller import LobbyController, LobbyError
+from client.features.lobby.controller import (
+    LobbyController, LobbyError, parse_race_progress, parse_race_result,
+)
 from client.features.lobby.view import LobbyView
+from client.features.race.result_view import ResultView
+from client.features.race.view import RaceView
 from client.features.room.view import RoomView
 from client.network.client_session import HandshakeError
 from client.network.udp_discovery import DiscoveredServer
 from client.ui.theme import BACKGROUND, BLUE, BLUE_HOVER, BLUE_LIGHT, BORDER, ERROR, HERO, MUTED, SUCCESS, SURFACE, TEXT
+from common.commands import ServerMessage
 from common.constants import PROTOCOL_VERSION
+from common.enums import Difficulty, RoomState
 from common.error_codes import ErrorCode
-from common.models import RoomSnapshot
+from common.models import RaceResultItem, RoomSnapshot
+from common.protocol import DecodedMessage
 
 
 LOGGER = logging.getLogger(__name__)
@@ -31,7 +38,10 @@ class ConnectionView:
         self._auth_view: AuthView | None = None
         self._lobby_view: LobbyView | None = None
         self._lobby_controller: LobbyController | None = None
+        self._identity: AuthIdentity | None = None
         self._room_view: RoomView | None = None
+        self._race_view: RaceView | None = None
+        self._result_view: ResultView | None = None
         self._servers: dict[str, DiscoveredServer] = {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="connection-ui")
         self._task: Future[object] | None = None
@@ -239,6 +249,10 @@ class ConnectionView:
             self._lobby_view.set_busy(busy)
         if self._room_view is not None:
             self._room_view.set_busy(busy)
+        if self._race_view is not None:
+            self._race_view.set_busy(busy)
+        if self._result_view is not None:
+            self._result_view.set_busy(busy)
 
     def _submit[T](self, action: Callable[[], T], on_success: Callable[[T], None], *,
                    on_error: Callable[[Exception], None] | None = None) -> None:
@@ -317,6 +331,7 @@ class ConnectionView:
         if session is None or not session.is_ready:
             self._disconnect("Kết nối với máy chủ đã bị ngắt.", ERROR)
             return
+        self._identity = identity
         self._lobby_controller = LobbyController(session)
         self._lobby_view = LobbyView(
             self.root, self._lobby_controller, display_name=identity.display_name,
@@ -330,6 +345,12 @@ class ConnectionView:
         self._lobby_view.refresh()
 
     def _close_lobby(self) -> None:
+        if self._result_view is not None:
+            self._result_view.destroy()
+            self._result_view = None
+        if self._race_view is not None:
+            self._race_view.destroy()
+            self._race_view = None
         if self._room_view is not None:
             self._room_view.destroy()
             self._room_view = None
@@ -337,31 +358,227 @@ class ConnectionView:
             self._lobby_view.destroy()
             self._lobby_view = None
             self._lobby_controller = None
+            self._identity = None
             self._connection_body.grid()
 
     def _show_room(self, snapshot: RoomSnapshot, identity_id: str) -> None:
+        if self._lobby_controller is not None:
+            self._lobby_controller.clear_pending_events()
         self._lobby_view.grid_remove()
         self._room_view = RoomView(
             self.root, snapshot, identity_id=identity_id, font_family=self._family,
             on_leave=self._leave_room,
+            on_ready=self._toggle_ready,
+            on_difficulty=self._change_difficulty,
         )
         self._room_view.grid(row=1, column=0, sticky="nsew", padx=44, pady=22)
 
     def _leave_room(self) -> None:
-        controller, view = self._lobby_controller, self._room_view
+        controller = self._lobby_controller
+        view = self._result_view or self._race_view or self._room_view
+        if controller is None or view is None or self._task is not None:
+            return
         room_id = view.room_id
         view.message.set("")
         self._submit(lambda: controller.leave_room(room_id), self._return_to_lobby,
                      on_error=self._room_action_failed)
 
+    def _send_progress(self, race_id: str, correct_chars: int) -> None:
+        controller = self._lobby_controller
+        if controller is None:
+            return
+        try:
+            controller.send_progress(race_id, correct_chars)
+        except ConnectionError as error:
+            self._disconnect(str(error), ERROR)
+
+    def _submit_finish(self, race_id: str, content: str) -> None:
+        controller = self._lobby_controller
+        if controller is None or self._race_view is None or self._task is not None:
+            return
+
+        def on_finish_ok(item: RaceResultItem) -> None:
+            if self._race_view is not None and self._race_view.race_id == race_id:
+                self._race_view.handle_finish_accepted(item)
+                self._drain_room_events()
+
+        def on_finish_err(error: Exception) -> None:
+            if (
+                isinstance(error, LobbyError)
+                and error.code in (ErrorCode.INVALID_FINISH_LENGTH, ErrorCode.INVALID_DURATION)
+                and self._race_view is not None
+                and self._race_view.race_id == race_id
+            ):
+                self._race_view.handle_finish_rejected(str(error))
+                return
+            self._room_action_failed(error)
+
+        self._submit(
+            lambda: controller.submit_finish(race_id, content),
+            on_finish_ok,
+            on_error=on_finish_err,
+        )
+
+    def _replay_room(self) -> None:
+        controller, view = self._lobby_controller, self._result_view
+        if controller is None or view is None or self._task is not None:
+            return
+        room_id = view.room_id
+        view.message.set("")
+
+        def on_replayed(snapshot: RoomSnapshot) -> None:
+            self._reopen_waiting_room(snapshot)
+
+        self._submit(
+            lambda: controller.replay(room_id),
+            on_replayed,
+            on_error=self._room_action_failed,
+        )
+
+    def _reopen_waiting_room(self, snapshot: RoomSnapshot) -> None:
+        if self._result_view is not None:
+            self._result_view.destroy()
+            self._result_view = None
+        if self._race_view is not None:
+            self._race_view.destroy()
+            self._race_view = None
+        if self._room_view is not None:
+            self._room_view.display(snapshot)
+            self._room_view.message.set("")
+            self._room_view.grid()
+
+    def _toggle_ready(self, ready: bool) -> None:
+        controller, view = self._lobby_controller, self._room_view
+        if controller is None or view is None or self._task is not None:
+            return
+        room_id = view.room_id
+        view.message.set("")
+
+        def on_ready_confirmed(confirmed: bool) -> None:
+            if self._room_view is not None and self._room_view.room_id == room_id:
+                self._room_view.apply_ready(confirmed)
+                self._drain_room_events()
+
+        self._submit(
+            lambda: controller.set_ready(room_id, ready),
+            on_ready_confirmed,
+            on_error=self._room_action_failed,
+        )
+
+    def _change_difficulty(self, difficulty: Difficulty) -> None:
+        controller, view = self._lobby_controller, self._room_view
+        if controller is None or view is None or self._task is not None:
+            return
+        room_id = view.room_id
+        view.message.set("")
+
+        def on_difficulty_changed(snapshot: RoomSnapshot) -> None:
+            if self._room_view is not None and self._room_view.room_id == snapshot.room_id:
+                self._room_view.display(snapshot)
+
+        self._submit(
+            lambda: controller.set_difficulty(room_id, difficulty),
+            on_difficulty_changed,
+            on_error=self._room_action_failed,
+        )
+
     def _return_to_lobby(self, _: None = None) -> None:
-        self._room_view.destroy()
-        self._room_view = None
+        if self._result_view is not None:
+            self._result_view.destroy()
+            self._result_view = None
+        if self._race_view is not None:
+            self._race_view.destroy()
+            self._race_view = None
+        if self._room_view is not None:
+            self._room_view.destroy()
+            self._room_view = None
+        if self._lobby_controller is not None:
+            self._lobby_controller.clear_pending_events()
         self._lobby_view.grid()
         self._sync_controls()
         self._lobby_view.refresh()
 
+    def _drain_room_events(self) -> None:
+        controller = self._lobby_controller
+        active = self._result_view or self._race_view or self._room_view
+        if controller is None or active is None:
+            return
+        snapshot = controller.poll_room(active.room_id)
+        if snapshot is not None:
+            if self._room_view is not None:
+                self._room_view.display(snapshot)
+            if self._result_view is not None:
+                if snapshot.state is RoomState.WAITING:
+                    self._reopen_waiting_room(snapshot)
+                elif self._identity is not None:
+                    self._result_view.set_host(snapshot.host_id == self._identity.session_id)
+        for event in controller.poll_race_events():
+            self._handle_race_event(event)
+
+    def _handle_race_event(self, event: DecodedMessage) -> None:
+        body = event.payload
+        if event.command is ServerMessage.TEXT and self._room_view is not None:
+            if self._result_view is not None:
+                self._result_view.destroy()
+                self._result_view = None
+            if self._race_view is not None:
+                self._race_view.destroy()
+            self._room_view.grid_remove()
+            self._race_view = RaceView(
+                self.root,
+                room_snapshot=self._room_view.snapshot,
+                race_id=body["race_id"],
+                text_content=body["content"],
+                char_count=body["char_count"],
+                identity_id=self._identity.session_id if self._identity is not None else "",
+                font_family=self._family,
+                on_leave=self._leave_room,
+                on_progress=self._send_progress,
+                on_finish=self._submit_finish,
+            )
+            self._race_view.grid(row=1, column=0, sticky="nsew", padx=44, pady=22)
+        elif event.command is ServerMessage.COUNTDOWN and self._race_view is not None:
+            if body.get("race_id") == self._race_view.race_id:
+                self._race_view.set_countdown(body["seconds"])
+        elif event.command is ServerMessage.GO and self._race_view is not None:
+            if body.get("race_id") == self._race_view.race_id:
+                self._race_view.set_go(body["time_limit"])
+        elif event.command is ServerMessage.RACE and self._race_view is not None:
+            if body.get("race_id") == self._race_view.race_id:
+                self._race_view.update_progress(parse_race_progress(body))
+        elif event.command is ServerMessage.RACE_CANCELLED:
+            if self._race_view is not None and body.get("race_id") == self._race_view.race_id:
+                self._race_view.destroy()
+                self._race_view = None
+            if self._room_view is not None:
+                self._room_view.grid()
+                self._room_view.message.set("Cuộc đua đã bị hủy vì không đủ người chơi.")
+        elif event.command is ServerMessage.RESULT:
+            result = parse_race_result(body)
+            if self._race_view is not None and result.race_id == self._race_view.race_id:
+                self._race_view.destroy()
+                self._race_view = None
+            if self._room_view is not None and self._identity is not None:
+                snap = self._room_view.snapshot
+                self._result_view = ResultView(
+                    self.root,
+                    room_id=snap.room_id,
+                    room_name=snap.room_name,
+                    result=result,
+                    identity_id=self._identity.session_id,
+                    role=self._identity.role,
+                    is_host=snap.host_id == self._identity.session_id,
+                    font_family=self._family,
+                    on_replay=self._replay_room,
+                    on_leave=self._leave_room,
+                )
+                self._result_view.grid(row=1, column=0, sticky="nsew", padx=44, pady=22)
+        elif event.command is ServerMessage.SAVE_STATUS and self._result_view is not None:
+            if body.get("race_id") == self._result_view.race_id:
+                self._result_view.set_save_status(body["status"])
+
     def _room_action_failed(self, error: Exception) -> None:
+        active = self._result_view or self._race_view or self._room_view
         if isinstance(error, ConnectionError):
             self._disconnect(str(error), ERROR)
         elif isinstance(error, LobbyError):
@@ -369,11 +586,15 @@ class ConnectionView:
                 self._show_login_again(str(error))
             elif error.code == ErrorCode.NOT_IN_ROOM:
                 self._return_to_lobby()
-            else:
-                self._room_view.message.set(str(error))
-        else:
+            elif active is not None:
+                if self._room_view is not None:
+                    self._room_view.reset_difficulty_selection()
+                active.message.set(str(error))
+        elif active is not None:
             LOGGER.error("Room action failed: %s", type(error).__name__)
-            self._room_view.message.set("Không hoàn tất được thao tác trong phòng.")
+            if self._room_view is not None:
+                self._room_view.reset_difficulty_selection()
+            active.message.set("Không hoàn tất được thao tác trong phòng.")
 
     def _show_login_again(self, message: str) -> None:
         self._close_lobby()
@@ -420,11 +641,11 @@ class ConnectionView:
             self._sync_controls()
         elif self._task is None and self._result is not None and not self.controller.is_connected:
             self._disconnect("Kết nối với máy chủ đã bị ngắt.", ERROR)
-        elif self._task is None and self._room_view is not None:
+        elif self._task is None and (
+            self._result_view is not None or self._race_view is not None or self._room_view is not None
+        ):
             try:
-                snapshot = self._lobby_controller.poll_room(self._room_view.room_id)
-                if snapshot is not None:
-                    self._room_view.display(snapshot)
+                self._drain_room_events()
             except ConnectionError as error:
                 self._room_action_failed(error)
         self.root.after(75, self._tick)
