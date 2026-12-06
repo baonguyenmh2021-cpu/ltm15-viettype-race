@@ -131,15 +131,15 @@ class RaceView(tk.Frame):
         )
         card.grid(row=3, column=0, sticky="nsew")
         body = tk.Frame(card, bg=SURFACE)
-        body.pack(fill="both", expand=True, padx=18, pady=14)
+        body.pack(fill="both", expand=True, padx=18, pady=12)
 
         tk.Label(
             body, text="Đoạn văn thi đấu", bg=SURFACE, fg=TEXT,
             font=(self._family, 10, "bold"), anchor="w",
         ).pack(fill="x", pady=(0, 4))
         self.target_text = tk.Text(
-            body, height=4, wrap="word", bg=BACKGROUND, fg=MUTED,
-            font=(self._family, 14), relief="flat", padx=12, pady=8,
+            body, height=3, wrap="word", bg=BACKGROUND, fg=MUTED,
+            font=(self._family, 14), relief="flat", padx=12, pady=6,
             highlightbackground=BORDER, highlightthickness=1,
         )
         self.target_text.insert("1.0", text_content)
@@ -148,28 +148,17 @@ class RaceView(tk.Frame):
         self.target_text.tag_configure("pending", foreground=MUTED, background=BACKGROUND)
         self.target_text.tag_add("pending", "1.0", "end-1c")
         self.target_text.configure(state="disabled")
-        self.target_text.pack(fill="x", pady=(0, 10))
+        self.target_text.pack(fill="x", pady=(0, 8))
 
-        tk.Label(
+        self._hint_label = tk.Label(
             body, textvariable=self.hint_var, bg=SURFACE, fg=MUTED,
             font=(self._family, 10), anchor="w",
-        ).pack(fill="x", pady=(0, 4))
-        self.typing_input = tk.Text(
-            body, height=4, wrap="word", bg=SURFACE, fg=TEXT,
-            font=(self._family, 14), relief="flat", padx=12, pady=8,
-            highlightbackground=BORDER, highlightthickness=1,
         )
-        self.typing_input.configure(state="disabled")
-        self.typing_input.pack(fill="both", expand=True)
+        self._hint_label.pack(fill="x", pady=(0, 4))
 
-        # Keep IME composition & caret untouched: schedule evaluation on idle after keystrokes.
-        self.typing_input.bind("<KeyRelease>", self._schedule_evaluate)
-        self.typing_input.bind("<<Modified>>", self._on_modified)
-        for sequence in ("<<Paste>>", "<Control-v>", "<Control-V>", "<Shift-Insert>"):
-            self.typing_input.bind(sequence, self._block_paste)
-
+        # Pack the action row on the bottom BEFORE typing_input so the Finish button is never clipped.
         action_row = tk.Frame(body, bg=SURFACE)
-        action_row.pack(fill="x", pady=(10, 0))
+        action_row.pack(side="bottom", fill="x", pady=(8, 0))
         self.finish_button = ttk.Button(
             action_row,
             text="Hoàn thành",
@@ -178,6 +167,21 @@ class RaceView(tk.Frame):
             state="disabled",
         )
         self.finish_button.pack(side="right")
+
+        self.typing_input = tk.Text(
+            body, height=3, wrap="word", bg=SURFACE, fg=TEXT,
+            font=(self._family, 14), relief="flat", padx=12, pady=6,
+            highlightbackground=BORDER, highlightthickness=1,
+        )
+        self.typing_input.configure(state="disabled")
+        self.typing_input.pack(fill="both", expand=True)
+
+        # Keep IME composition & caret untouched: schedule evaluation on idle after keystrokes.
+        self.typing_input.bind("<KeyRelease>", self._schedule_evaluate)
+        self.typing_input.bind("<<Modified>>", self._on_modified)
+        self.typing_input.bind("<Control-Return>", lambda _event: (self._submit_finish(), "break")[1])
+        for sequence in ("<<Paste>>", "<Control-v>", "<Control-V>", "<Shift-Insert>"):
+            self.typing_input.bind(sequence, self._block_paste)
 
         tk.Label(
             self, textvariable=self.message, bg=BACKGROUND, fg=ERROR,
@@ -216,10 +220,18 @@ class RaceView(tk.Frame):
             f" · {snap.typed_length}/{snap.target_length}"
         )
         if snap.typed_length > snap.target_length:
+            self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
+            self._hint_label.configure(fg=MUTED)
             self.message.set(
                 f"Đã nhập dư {snap.typed_length - snap.target_length} ký tự. Hãy xóa bớt trước khi Hoàn thành."
             )
+        elif snap.can_finish:
+            self.hint_var.set("Đã gõ đủ ký tự! Bấm nút Hoàn thành (hoặc Ctrl+Enter) để nộp bài.")
+            self._hint_label.configure(fg=SUCCESS)
+            self.message.set("")
         else:
+            self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
+            self._hint_label.configure(fg=MUTED)
             self.message.set("")
         self._sync_controls()
 
@@ -302,6 +314,7 @@ class RaceView(tk.Frame):
         self._completed = True
         self._limiter.stop()
         self.status_banner.set(f"Hoàn thành! Hạng #{result.rank}")
+        self._hint_label.configure(fg=MUTED)
         self.hint_var.set(
             f"Kết quả chính thức: {result.wpm:.2f} WPM · {result.accuracy:.2f}% · "
             "Đang chờ các người chơi khác về đích…"
@@ -321,6 +334,7 @@ class RaceView(tk.Frame):
         self._submitting_finish = False
         self._limiter.stop()
         self._cancel_timers()
+        self._hint_label.configure(fg=MUTED)
         self.status_banner.set("Đã kết thúc")
         self.hint_var.set(summary)
         self._sync_controls()

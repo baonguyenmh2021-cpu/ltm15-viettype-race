@@ -137,6 +137,35 @@ class TestRaceView(unittest.TestCase):
         view.set_host(False)
         self.assertEqual(str(view.replay_button.cget("state")), "disabled")
 
+    def test_finish_button_remains_visible_at_compact_window_height(self) -> None:
+        self.root.geometry("960x640")
+        snapshot = RoomSnapshot(
+            room_id="r1",
+            state=RoomState.RACING,
+            members=(RoomMember("s1", "An", True), RoomMember("s2", "Bình", True)),
+            host_id="s1",
+            capacity=4,
+            difficulty=Difficulty.EASY,
+            room_name="Phòng thi",
+        )
+        view = RaceView(
+            self.root,
+            room_snapshot=snapshot,
+            race_id="race1",
+            text_content="Buổi sáng trên phố cổ thật trong lành, nắng nhẹ chiếu qua từng hàng cây xanh mát.",
+            char_count=81,
+            identity_id="s1",
+            font_family="Segoe UI",
+            on_leave=lambda: None,
+        )
+        self.addCleanup(view.destroy)
+        view.pack(fill="both", expand=True)
+        self.root.update_idletasks()
+        self.assertGreater(view.finish_button.winfo_height(), 0)
+        btn_bottom = view.finish_button.winfo_rooty() + view.finish_button.winfo_height()
+        view_bottom = view.winfo_rooty() + view.winfo_height()
+        self.assertLessEqual(btn_bottom, view_bottom)
+
 
 if __name__ == "__main__":
     unittest.main()
