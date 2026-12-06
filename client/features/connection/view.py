@@ -6,22 +6,28 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from tkinter import font, ttk
 
-from client.features.auth.controller import AuthController, AuthIdentity
+from client.features.auth.controller import AuthController, AuthError, AuthIdentity
 from client.features.auth.view import AuthView
 from client.features.connection.controller import ConnectionController, ConnectionInfo
 from client.features.lobby.controller import (
     LobbyController, LobbyError, parse_race_progress, parse_race_result,
 )
 from client.features.lobby.view import LobbyView
+from client.features.profile.view import ProfileView
 from client.features.race.result_view import ResultView
 from client.features.race.view import RaceView
+from client.features.ranking.controller import RankingController
+from client.features.ranking.history_view import HistoryView
+from client.features.ranking.leaderboard_view import LeaderboardView
+from client.features.ranking.records_view import RecordsView
 from client.features.room.view import RoomView
 from client.network.client_session import HandshakeError
 from client.network.udp_discovery import DiscoveredServer
+from client.ui.sidebar import SidebarNav
 from client.ui.theme import BACKGROUND, BLUE, BLUE_HOVER, BLUE_LIGHT, BORDER, ERROR, HERO, MUTED, SUCCESS, SURFACE, TEXT
 from common.commands import ServerMessage
 from common.constants import PROTOCOL_VERSION
-from common.enums import Difficulty, RoomState
+from common.enums import Difficulty, Role, RoomState
 from common.error_codes import ErrorCode
 from common.models import RaceResultItem, RoomSnapshot
 from common.protocol import DecodedMessage
@@ -36,8 +42,16 @@ class ConnectionView:
         self.controller = controller
         self._result: ConnectionInfo | None = None
         self._auth_view: AuthView | None = None
+        self._workspace_frame: tk.Frame | None = None
+        self._sidebar: SidebarNav | None = None
         self._lobby_view: LobbyView | None = None
         self._lobby_controller: LobbyController | None = None
+        self._ranking_controller: RankingController | None = None
+        self._leaderboard_view: LeaderboardView | None = None
+        self._records_view: RecordsView | None = None
+        self._history_view: HistoryView | None = None
+        self._profile_view: ProfileView | None = None
+        self._active_tab = "lobby"
         self._identity: AuthIdentity | None = None
         self._room_view: RoomView | None = None
         self._race_view: RaceView | None = None
@@ -245,8 +259,18 @@ class ConnectionView:
                                       text="Ngắt kết nối" if self._result else "Kết nối")
         if self._auth_view is not None:
             self._auth_view.set_busy(busy)
+        if self._sidebar is not None:
+            self._sidebar.set_busy(busy)
         if self._lobby_view is not None:
             self._lobby_view.set_busy(busy)
+        if self._leaderboard_view is not None:
+            self._leaderboard_view.set_busy(busy)
+        if self._records_view is not None:
+            self._records_view.set_busy(busy)
+        if self._history_view is not None:
+            self._history_view.set_busy(busy)
+        if self._profile_view is not None:
+            self._profile_view.set_busy(busy)
         if self._room_view is not None:
             self._room_view.set_busy(busy)
         if self._race_view is not None:
@@ -333,16 +357,125 @@ class ConnectionView:
             return
         self._identity = identity
         self._lobby_controller = LobbyController(session)
+        self._ranking_controller = RankingController(session)
+        self._workspace_frame = tk.Frame(self.root, bg=BACKGROUND)
+        self._workspace_frame.grid_columnconfigure(0, weight=0)
+        self._workspace_frame.grid_columnconfigure(1, weight=1)
+        self._workspace_frame.grid_rowconfigure(0, weight=1)
+        self._sidebar = SidebarNav(
+            self._workspace_frame,
+            display_name=identity.display_name,
+            role=identity.role,
+            font_family=self._family,
+            on_navigate=self._switch_workspace_tab,
+            on_logout=self._sidebar_logout,
+            on_disconnect=self._sidebar_disconnect,
+        )
+        self._sidebar.grid(row=0, column=0, sticky="ns", padx=(0, 16))
         self._lobby_view = LobbyView(
-            self.root, self._lobby_controller, display_name=identity.display_name,
+            self._workspace_frame, self._lobby_controller, display_name=identity.display_name,
             font_family=self._family, submit=self._submit, logout=self._auth_view.controller.logout,
             on_login_screen=self._show_login_again, on_leave=self._leave_auth,
             on_room=lambda snapshot: self._show_room(snapshot, identity.session_id),
         )
+        self._lobby_view.grid(row=0, column=1, sticky="nsew")
+        self._active_tab = "lobby"
+        self._sidebar.set_active("lobby")
         self._connection_body.grid_remove()
-        self._lobby_view.grid(row=1, column=0, sticky="nsew", padx=44, pady=22)
+        self._workspace_frame.grid(row=1, column=0, sticky="nsew", padx=28, pady=22)
         self._lobby_view.search_entry.focus_set()
         self._lobby_view.refresh()
+
+    def _get_or_create_tab_view(self, tab_key: str) -> tk.Frame | None:
+        if tab_key == "lobby":
+            return self._lobby_view
+        parent = self._workspace_frame
+        controller = self._ranking_controller
+        identity = self._identity
+        if parent is None or controller is None or identity is None:
+            return None
+        if tab_key == "leaderboard":
+            if self._leaderboard_view is None:
+                self._leaderboard_view = LeaderboardView(
+                    parent, controller, player_id=identity.player_id,
+                    font_family=self._family, submit=self._submit,
+                    on_login_screen=self._show_login_again, on_leave=self._leave_auth,
+                )
+            return self._leaderboard_view
+        if identity.role is not Role.PLAYER:
+            return None
+        if tab_key == "profile":
+            if self._profile_view is None:
+                self._profile_view = ProfileView(
+                    parent, controller, font_family=self._family, submit=self._submit,
+                    on_login_screen=self._show_login_again, on_leave=self._leave_auth,
+                )
+            return self._profile_view
+        if tab_key == "history":
+            if self._history_view is None:
+                self._history_view = HistoryView(
+                    parent, controller, font_family=self._family, submit=self._submit,
+                    on_login_screen=self._show_login_again, on_leave=self._leave_auth,
+                )
+            return self._history_view
+        if tab_key == "records":
+            if self._records_view is None:
+                self._records_view = RecordsView(
+                    parent, controller, font_family=self._family, submit=self._submit,
+                    on_login_screen=self._show_login_again, on_leave=self._leave_auth,
+                )
+            return self._records_view
+        return None
+
+    def _switch_workspace_tab(self, tab_key: str) -> None:
+        if self._task is not None or self._closing_task is not None:
+            return
+        if self._workspace_frame is None or self._sidebar is None:
+            return
+        target = self._get_or_create_tab_view(tab_key)
+        if target is None:
+            return
+        for view in (
+            self._lobby_view, self._leaderboard_view, self._records_view,
+            self._history_view, self._profile_view,
+        ):
+            if view is not None and view is not target:
+                view.grid_remove()
+        target.grid(row=0, column=1, sticky="nsew")
+        self._active_tab = tab_key
+        self._sidebar.set_active(tab_key)
+        self._sync_controls()
+        if tab_key == "lobby" and self._lobby_view is not None:
+            self._lobby_view.refresh()
+        elif hasattr(target, "refresh"):
+            target.refresh()
+
+    def _sidebar_logout(self) -> None:
+        if self._task is not None or self._closing_task is not None or self._auth_view is None:
+            return
+        self._set_status("Đang đăng xuất…")
+        self._submit(
+            self._auth_view.controller.logout,
+            lambda _: self._show_login_again("Đã đăng xuất."),
+            on_error=self._logout_failed,
+        )
+
+    def _logout_failed(self, error: Exception) -> None:
+        if isinstance(error, ConnectionError):
+            self._disconnect(str(error), ERROR)
+        elif isinstance(error, AuthError):
+            if error.code == ErrorCode.UNAUTHENTICATED:
+                self._show_login_again(str(error))
+            else:
+                self._set_status(str(error), ERROR)
+        else:
+            LOGGER.error("Sidebar logout failed: %s", type(error).__name__)
+            self._set_status("Không hoàn tất được thao tác đăng xuất.", ERROR)
+
+    def _sidebar_disconnect(self) -> None:
+        if self._task is not None or self._closing_task is not None:
+            return
+        self._disconnect("Đã ngắt kết nối")
 
     def _close_lobby(self) -> None:
         if self._result_view is not None:
@@ -354,17 +487,25 @@ class ConnectionView:
         if self._room_view is not None:
             self._room_view.destroy()
             self._room_view = None
-        if self._lobby_view is not None:
-            self._lobby_view.destroy()
-            self._lobby_view = None
-            self._lobby_controller = None
-            self._identity = None
-            self._connection_body.grid()
+        for attr in (
+            "_lobby_view", "_leaderboard_view", "_records_view",
+            "_history_view", "_profile_view", "_sidebar", "_workspace_frame",
+        ):
+            widget = getattr(self, attr)
+            if widget is not None:
+                widget.destroy()
+                setattr(self, attr, None)
+        self._lobby_controller = None
+        self._ranking_controller = None
+        self._identity = None
+        self._active_tab = "lobby"
+        self._connection_body.grid()
 
     def _show_room(self, snapshot: RoomSnapshot, identity_id: str) -> None:
         if self._lobby_controller is not None:
             self._lobby_controller.clear_pending_events()
-        self._lobby_view.grid_remove()
+        if self._workspace_frame is not None:
+            self._workspace_frame.grid_remove()
         self._room_view = RoomView(
             self.root, snapshot, identity_id=identity_id, font_family=self._family,
             on_leave=self._leave_room,
@@ -494,9 +635,22 @@ class ConnectionView:
             self._room_view = None
         if self._lobby_controller is not None:
             self._lobby_controller.clear_pending_events()
-        self._lobby_view.grid()
+        if self._workspace_frame is not None:
+            self._workspace_frame.grid()
+        if self._lobby_view is not None:
+            for view in (
+                self._leaderboard_view, self._records_view,
+                self._history_view, self._profile_view,
+            ):
+                if view is not None:
+                    view.grid_remove()
+            self._lobby_view.grid(row=0, column=1, sticky="nsew")
+        self._active_tab = "lobby"
+        if self._sidebar is not None:
+            self._sidebar.set_active("lobby")
         self._sync_controls()
-        self._lobby_view.refresh()
+        if self._lobby_view is not None:
+            self._lobby_view.refresh()
 
     def _drain_room_events(self) -> None:
         controller = self._lobby_controller
@@ -598,6 +752,8 @@ class ConnectionView:
 
     def _show_login_again(self, message: str) -> None:
         self._close_lobby()
+        if self._result is not None:
+            self._set_status(f"Đã kết nối  ·  {self._result.host}:{self._result.port}", SUCCESS)
         self._auth_view.show_login(message=message)
 
     def _leave_auth(self, message: str, failure: bool) -> None:

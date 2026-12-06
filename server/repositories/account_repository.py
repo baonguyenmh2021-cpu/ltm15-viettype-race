@@ -136,3 +136,22 @@ class AccountRepository:
                  now, now),
             ).fetchone()
         return row[0] if row is not None else None
+
+    def find_profile(self, account_id: int) -> dict[str, object] | None:
+        """Fetch public profile fields for an authenticated account."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT account_id, username, display_name, role
+                FROM accounts WHERE account_id = %s
+                """,
+                (account_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "player_id": int(row[0]),
+            "username": row[1],
+            "display_name": row[2],
+            "role": row[3],
+        }

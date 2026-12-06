@@ -55,7 +55,7 @@ from server.repositories.account_repository import (
     AccountConstraintViolation, AccountRepository, AccountStoreUnavailable,
 )
 from server.repositories.race_repository import (
-    RaceConstraintViolation, RaceRepository, RaceStoreUnavailable,
+    RaceConstraintViolation, RaceRepository, RaceStoreUnavailable, vietnam_week_bounds,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -93,6 +93,7 @@ class _PendingAccountRequest:
     command: ClientCommand
     request_id: str
     name: str
+    session_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -171,14 +172,25 @@ class ServerRuntime:
             assert_owner=self._coordinator.assert_owner_thread,
         )
         self._account_worker = None
-        if self._accounts is not None:
-            self._account_worker = BackgroundWorkerPool(
-                self._admission,
-                {
+        if self._accounts is not None or self._race_repo is not None:
+            worker_handlers = {}
+            if self._accounts is not None:
+                worker_handlers.update({
                     ClientCommand.REGISTER.value: self._store_player,
                     ClientCommand.GUEST.value: self._check_nickname,
                     ClientCommand.LOGIN.value: self._verify_login,
-                },
+                    ClientCommand.GET_PROFILE.value: self._query_profile,
+                })
+            if self._race_repo is not None:
+                worker_handlers.update({
+                    ClientCommand.GET_LEADERBOARD.value: self._query_leaderboard,
+                    ClientCommand.GET_RECORDS.value: self._query_records,
+                    ClientCommand.GET_HISTORY.value: self._query_history,
+                    ClientCommand.GET_RACE_DETAIL.value: self._query_race_detail,
+                })
+            self._account_worker = BackgroundWorkerPool(
+                self._admission,
+                worker_handlers,
                 assert_owner=self._coordinator.assert_owner_thread,
                 worker_count=1,
             )
@@ -220,8 +232,13 @@ class ServerRuntime:
                 ClientCommand.PROGRESS: self._progress,
                 ClientCommand.FINISH: self._finish,
                 ClientCommand.GET_RESULT: self._get_result,
+                ClientCommand.GET_LEADERBOARD: self._get_leaderboard,
+                ClientCommand.GET_RECORDS: self._get_records,
+                ClientCommand.GET_HISTORY: self._get_history,
+                ClientCommand.GET_RACE_DETAIL: self._get_race_detail,
+                ClientCommand.GET_PROFILE: self._get_profile,
             }
-            if self._account_worker is not None:
+            if self._accounts is not None:
                 routes[ClientCommand.REGISTER] = self._register
                 routes[ClientCommand.LOGIN] = self._login
             authorize = authorization.authorize
@@ -329,7 +346,7 @@ class ServerRuntime:
 
     def _guest(self, context: CommandContext) -> CommandOutcome:
         nickname = context.payload.body["nickname"]
-        if self._account_worker is None:
+        if self._accounts is None:
             return self._open_guest(context.connection_id, nickname)
         return self._submit_account_job(context, nickname, reserve_error=ErrorCode.NICKNAME_EXISTS)
 
@@ -469,6 +486,97 @@ class ServerRuntime:
         member_id = self._room_member(context.connection_id).id
         snapshot = self._race_engine.get_result(context.payload.body["race_id"], member_id)
         return CommandOutcome.ok(snapshot.to_payload())
+
+    def _get_leaderboard(self, context: CommandContext) -> CommandOutcome:
+        body = context.payload.body
+        week_start = body["week_start"]
+        page = body["page"]
+        page_size = body.get("page_size", DEFAULT_PAGE_SIZE)
+        if self._race_repo is None:
+            _, _, week_end = vietnam_week_bounds(week_start)
+            return CommandOutcome.ok({
+                "week_start": week_start,
+                "week_end_exclusive": week_end,
+                "page": page,
+                "page_size": page_size,
+                "total": 0,
+                "entries": [],
+            })
+        return self._submit_query_job(
+            context,
+            {"week_start": week_start, "page": page, "page_size": page_size},
+        )
+
+    def _get_records(self, context: CommandContext) -> CommandOutcome:
+        if self._race_repo is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        account_id = self._require_player_account_id(context.connection_id)
+        difficulty = context.payload.body.get("difficulty")
+        return self._submit_query_job(
+            context,
+            {"account_id": account_id, "difficulty": difficulty},
+        )
+
+    def _get_history(self, context: CommandContext) -> CommandOutcome:
+        if self._race_repo is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        account_id = self._require_player_account_id(context.connection_id)
+        body = context.payload.body
+        return self._submit_query_job(
+            context,
+            {
+                "account_id": account_id,
+                "page": body["page"],
+                "page_size": body.get("page_size", DEFAULT_PAGE_SIZE),
+                "status": body.get("status"),
+            },
+        )
+
+    def _get_race_detail(self, context: CommandContext) -> CommandOutcome:
+        if self._race_repo is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        account_id = self._require_player_account_id(context.connection_id)
+        return self._submit_query_job(
+            context,
+            {"account_id": account_id, "race_id": context.payload.body["race_id"]},
+        )
+
+    def _get_profile(self, context: CommandContext) -> CommandOutcome:
+        if self._accounts is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        account_id = self._require_player_account_id(context.connection_id)
+        return self._submit_query_job(context, {"account_id": account_id})
+
+    def _require_player_account_id(self, connection_id: str) -> int:
+        identity = self._sessions.lookup_connection(connection_id)
+        if identity is None or identity.session_id is None:
+            raise CommandRejected(ErrorCode.UNAUTHENTICATED)
+        account_id = self._sessions.account_id_for_session(identity.session_id)
+        if account_id is None:
+            raise CommandRejected(ErrorCode.FORBIDDEN)
+        return account_id
+
+    def _submit_query_job(self, context: CommandContext, data: dict[str, object]) -> CommandOutcome:
+        connection_id = context.connection_id
+        if connection_id in self._pending_accounts or self._account_worker is None:
+            raise CommandRejected(ErrorCode.INVALID_STATE)
+        identity = self._sessions.lookup_connection(connection_id)
+        if identity is None or identity.session_id is None:
+            raise CommandRejected(ErrorCode.UNAUTHENTICATED)
+        result = self._account_worker.submit(JobDraft(
+            operation=context.command.value,
+            connection_id=connection_id,
+            session_generation=1,
+            data=data,
+        ))
+        if result.status in (JobSubmitStatus.FULL, JobSubmitStatus.CONNECTION_FULL):
+            raise CommandRejected(ErrorCode.SERVER_FULL)
+        if not result.accepted:
+            raise DispatchContractError("Worker rejected a configured query job.")
+        self._pending_accounts[connection_id] = _PendingAccountRequest(
+            result.job_id, context.command, context.request_id, "", session_id=identity.session_id,
+        )
+        return CommandOutcome.deferred(result.job_id)
 
     def _room_identities(self, snapshot) -> dict[str, tuple[Role, int | None]]:
         identities: dict[str, tuple[Role, int | None]] = {}
@@ -681,20 +789,95 @@ class ServerRuntime:
         )
         return CommandOutcome.ok({**identity, "session_id": session.session_id})
 
+    def _query_leaderboard(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            return self._race_repo.get_weekly_leaderboard(
+                week_start=fields["week_start"],
+                page=fields["page"],
+                page_size=fields["page_size"],
+            )
+        except RaceStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+
+    def _query_records(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        difficulty = fields["difficulty"]
+        try:
+            return self._race_repo.get_personal_records(
+                account_id=fields["account_id"],
+                difficulty=Difficulty(difficulty) if difficulty is not None else None,
+            )
+        except RaceStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+
+    def _query_history(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            return self._race_repo.get_history(
+                account_id=fields["account_id"],
+                page=fields["page"],
+                page_size=fields["page_size"],
+                status=fields["status"],
+            )
+        except RaceStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+
+    def _query_race_detail(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            detail = self._race_repo.get_race_detail(
+                account_id=fields["account_id"],
+                race_id=fields["race_id"],
+            )
+        except RaceStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+        if detail is None:
+            raise WorkerJobRejected(ErrorCode.RESULT_NOT_FOUND)
+        return detail
+
+    def _query_profile(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            profile = self._accounts.find_profile(fields["account_id"])
+        except AccountStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+        if profile is None:
+            raise WorkerJobRejected(ErrorCode.ACCOUNT_NOT_FOUND)
+        return profile
+
     def _on_account_completed(self, event: ApplicationEvent) -> None:
         connection_id = event.connection_id
         completion = event.payload
         pending = self._pending_accounts.get(connection_id)
+        expected_gen = 0 if pending is not None and pending.session_id is None else 1
         if (pending is None or pending.job_id != completion.job_id
                 or pending.command.value != completion.operation
-                or completion.session_generation != 0):
+                or completion.session_generation != expected_gen):
             raise DispatchContractError("Account completion does not match its pending request.")
 
         del self._pending_accounts[connection_id]
         if pending.command in (ClientCommand.REGISTER, ClientCommand.GUEST):
             self._reserved_names.remove(canonical_name(pending.name))
         snapshot = self._sessions.lookup_connection(connection_id)
-        if snapshot is None or snapshot.connection_state is not ConnectionState.CONNECTED:
+        if snapshot is None:
+            return
+
+        if pending.session_id is not None:
+            if (
+                snapshot.connection_state is not ConnectionState.AUTHENTICATED
+                or snapshot.session_id != pending.session_id
+            ):
+                return
+            outcome = (
+                CommandOutcome.ok(completion.copy_data())
+                if completion.succeeded
+                else CommandOutcome.err(completion.error_code)
+            )
+            self._publisher.publish_reply(connection_id, pending.command, pending.request_id, outcome)
+            return
+
+        if snapshot.connection_state is not ConnectionState.CONNECTED:
             return
 
         if not completion.succeeded:

@@ -3,7 +3,7 @@
 import hashlib
 import os
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from pathlib import Path
 from uuid import NAMESPACE_DNS, uuid5
 
@@ -11,6 +11,9 @@ from common.enums import Difficulty, ParticipantState
 from server.business.race.models import TextPassage
 from server.business.race.text_provider import default_passages
 from server.persistence.jobs import RacePersistenceJob
+
+
+_VIETNAM_TZ = timezone(timedelta(hours=7))
 
 
 _TEXTS_DDL = """
@@ -87,6 +90,37 @@ CREATE INDEX IF NOT EXISTS idx_results_account_time ON race_results(account_id, 
 CREATE INDEX IF NOT EXISTS idx_results_week ON race_results(finished_at, account_id);
 """
 
+_SCORE_VIEW_DDL = """
+CREATE OR REPLACE VIEW v_race_scores AS
+SELECT rr.*, r.text_version_id, r.participant_count, tv.title, tv.difficulty,
+       tv.char_count AS total_chars,
+       CASE WHEN rr.status = 'COMPLETED'
+            THEN 12000000000.0 * rr.correct_chars / rr.duration_ns END AS wpm,
+       CASE WHEN rr.status = 'COMPLETED'
+            THEN 100.0 * rr.correct_chars / tv.char_count END AS accuracy,
+       CASE WHEN rr.status = 'COMPLETED' AND a.role = 'PLAYER'
+                 AND rr.correct_chars * 5 >= tv.char_count * 4
+            THEN 1 ELSE 0 END AS eligible
+FROM race_results rr
+JOIN races r ON r.race_id = rr.race_id
+JOIN typing_text_versions tv ON tv.text_version_id = r.text_version_id
+JOIN accounts a ON a.account_id = rr.account_id;
+"""
+
+
+def _iso_utc(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def vietnam_week_bounds(week_start: str) -> tuple[datetime, datetime, str]:
+    """Return [start_utc, end_utc) and week_end_exclusive ISO date for Asia/Ho_Chi_Minh."""
+    start_date = date.fromisoformat(week_start)
+    start_local = datetime.combine(start_date, time.min, tzinfo=_VIETNAM_TZ)
+    end_local = start_local + timedelta(days=7)
+    return start_local.astimezone(UTC), end_local.astimezone(UTC), end_local.date().isoformat()
+
 
 class RaceStoreUnavailable(RuntimeError):
     """PostgreSQL could not complete a race/text database operation."""
@@ -139,6 +173,7 @@ class RaceRepository:
                 connection.execute(_TEXTS_DDL)
             if connection.execute("SELECT to_regclass('races')").fetchone()[0] is None:
                 connection.execute(_RACES_DDL)
+            connection.execute(_SCORE_VIEW_DDL)
             self._seed_default_texts(connection)
 
     def _seed_default_texts(self, connection) -> None:
@@ -268,3 +303,245 @@ class RaceRepository:
                         None if is_completed else item.dnf_reason,
                     ),
                 )
+
+    def get_weekly_leaderboard(
+        self, *, week_start: str, page: int, page_size: int,
+    ) -> dict[str, object]:
+        """Return paginated weekly leaderboard (one best eligible result per Player)."""
+        start_utc, end_utc, week_end_exclusive = vietnam_week_bounds(week_start)
+        offset = (page - 1) * page_size
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                WITH candidates AS (
+                    SELECT s.* FROM v_race_scores s
+                    WHERE s.eligible = 1
+                      AND s.finished_at >= %s
+                      AND s.finished_at < %s
+                ), best AS (
+                    SELECT a.* FROM candidates a
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM candidates b
+                        WHERE b.account_id = a.account_id AND (
+                            b.correct_chars * a.duration_ns > a.correct_chars * b.duration_ns
+                            OR (b.correct_chars * a.duration_ns = a.correct_chars * b.duration_ns AND (
+                                b.correct_chars * a.total_chars > a.correct_chars * b.total_chars
+                                OR (b.correct_chars * a.total_chars = a.correct_chars * b.total_chars AND (
+                                    b.finished_at < a.finished_at
+                                    OR (b.finished_at = a.finished_at AND b.result_id < a.result_id)
+                                ))
+                            ))
+                        )
+                    )
+                ), ranked AS (
+                    SELECT a.*, 1 + (
+                        SELECT COUNT(*) FROM best b WHERE (
+                            b.correct_chars * a.duration_ns > a.correct_chars * b.duration_ns
+                            OR (b.correct_chars * a.duration_ns = a.correct_chars * b.duration_ns AND (
+                                b.correct_chars * a.total_chars > a.correct_chars * b.total_chars
+                                OR (b.correct_chars * a.total_chars = a.correct_chars * b.total_chars AND (
+                                    b.finished_at < a.finished_at
+                                    OR (b.finished_at = a.finished_at AND b.result_id < a.result_id)
+                                ))
+                            ))
+                        )
+                    ) AS leaderboard_rank
+                    FROM best a
+                )
+                SELECT r.leaderboard_rank, r.account_id, u.display_name, r.race_id::text,
+                       r.wpm, r.accuracy, COUNT(*) OVER () AS total
+                FROM ranked r
+                JOIN accounts u ON u.account_id = r.account_id
+                ORDER BY leaderboard_rank
+                LIMIT %s OFFSET %s
+                """,
+                (start_utc, end_utc, page_size, offset),
+            ).fetchall()
+            if rows:
+                total = int(rows[0][6])
+            else:
+                total = int(
+                    connection.execute(
+                        """
+                        SELECT COUNT(DISTINCT account_id) FROM v_race_scores
+                        WHERE eligible = 1 AND finished_at >= %s AND finished_at < %s
+                        """,
+                        (start_utc, end_utc),
+                    ).fetchone()[0]
+                )
+        entries = [
+            {
+                "rank": int(row[0]),
+                "player_id": int(row[1]),
+                "display_name": row[2],
+                "race_id": row[3],
+                "wpm": round(float(row[4]), 2),
+                "accuracy": round(float(row[5]), 2),
+            }
+            for row in rows
+        ]
+        return {
+            "week_start": week_start,
+            "week_end_exclusive": week_end_exclusive,
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "entries": entries,
+        }
+
+    def get_personal_records(
+        self, *, account_id: int, difficulty: Difficulty | None = None,
+    ) -> dict[str, object]:
+        """Return overall best WPM and best per difficulty (eligible COMPLETED >= 80%)."""
+        best_sql = """
+            WITH candidates AS (
+                SELECT * FROM v_race_scores
+                WHERE eligible = 1 AND account_id = %s {diff_clause}
+            )
+            SELECT a.race_id::text, a.difficulty, a.title, a.wpm, a.accuracy,
+                   a.duration_ns, a.finished_at
+            FROM candidates a
+            WHERE NOT EXISTS (
+                SELECT 1 FROM candidates b WHERE (
+                    b.correct_chars * a.duration_ns > a.correct_chars * b.duration_ns
+                    OR (b.correct_chars * a.duration_ns = a.correct_chars * b.duration_ns AND (
+                        b.correct_chars * a.total_chars > a.correct_chars * b.total_chars
+                        OR (b.correct_chars * a.total_chars = a.correct_chars * b.total_chars AND (
+                            b.finished_at < a.finished_at
+                            OR (b.finished_at = a.finished_at AND b.result_id < a.result_id)
+                        ))
+                    ))
+                )
+            )
+            LIMIT 1
+        """
+
+        def _row_to_record(row) -> dict[str, object] | None:
+            if row is None:
+                return None
+            return {
+                "race_id": row[0],
+                "difficulty": row[1],
+                "title": row[2],
+                "wpm": round(float(row[3]), 2),
+                "accuracy": round(float(row[4]), 2),
+                "duration_ms": max(1, round(int(row[5]) / 1_000_000)),
+                "finished_at": _iso_utc(row[6]),
+            }
+
+        with self._connection() as connection:
+            if difficulty is not None:
+                overall_row = connection.execute(
+                    best_sql.format(diff_clause="AND difficulty = %s"),
+                    (account_id, difficulty.value),
+                ).fetchone()
+            else:
+                overall_row = connection.execute(
+                    best_sql.format(diff_clause=""), (account_id,),
+                ).fetchone()
+            by_difficulty: dict[str, dict[str, object] | None] = {}
+            levels = (difficulty,) if difficulty is not None else tuple(Difficulty)
+            for level in levels:
+                row = connection.execute(
+                    best_sql.format(diff_clause="AND difficulty = %s"),
+                    (account_id, level.value),
+                ).fetchone()
+                by_difficulty[level.value] = _row_to_record(row)
+
+        return {
+            "best_wpm": _row_to_record(overall_row),
+            "records_by_difficulty": by_difficulty,
+        }
+
+    def get_history(
+        self, *, account_id: int, page: int, page_size: int, status: str | None = None,
+    ) -> dict[str, object]:
+        """Return paginated personal race history (COMPLETED and DNF)."""
+        offset = (page - 1) * page_size
+        where = "s.account_id = %s"
+        params: list[object] = [account_id]
+        if status is not None:
+            where += " AND s.status = %s"
+            params.append(status)
+
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT s.race_id::text, s.title, s.difficulty, s.status, s.rank,
+                       s.wpm, s.accuracy, s.duration_ns, r.ended_at, s.dnf_reason,
+                       COUNT(*) OVER () AS total
+                FROM v_race_scores s
+                JOIN races r ON r.race_id = s.race_id
+                WHERE {where}
+                ORDER BY r.ended_at DESC, s.result_id DESC
+                LIMIT %s OFFSET %s
+                """,
+                (*params, page_size, offset),
+            ).fetchall()
+            if rows:
+                total = int(rows[0][10])
+            else:
+                total = int(
+                    connection.execute(
+                        f"SELECT COUNT(*) FROM v_race_scores s WHERE {where}",
+                        tuple(params),
+                    ).fetchone()[0]
+                )
+        entries = [
+            {
+                "race_id": row[0],
+                "title": row[1],
+                "difficulty": row[2],
+                "status": row[3],
+                "rank": int(row[4]) if row[4] is not None else None,
+                "wpm": round(float(row[5]), 2) if row[5] is not None else None,
+                "accuracy": round(float(row[6]), 2) if row[6] is not None else None,
+                "duration_ms": max(1, round(int(row[7]) / 1_000_000)) if row[7] is not None else None,
+                "ended_at": _iso_utc(row[8]),
+                "dnf_reason": row[9],
+            }
+            for row in rows
+        ]
+        return {
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "entries": entries,
+        }
+
+    def get_race_detail(self, *, account_id: int, race_id: str) -> dict[str, object] | None:
+        """Return personal committed detail for one race, or None if not found."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT s.race_id::text, s.text_version_id::text, s.title, s.difficulty,
+                       s.total_chars, s.participant_count, r.started_at, r.ended_at,
+                       r.end_reason, s.status, s.rank, s.correct_chars, s.wpm, s.accuracy,
+                       s.duration_ns, s.finished_at, s.dnf_reason
+                FROM v_race_scores s
+                JOIN races r ON r.race_id = s.race_id
+                WHERE s.race_id::text = %s AND s.account_id = %s
+                """,
+                (race_id, account_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "race_id": row[0],
+            "text_version_id": row[1],
+            "title": row[2],
+            "difficulty": row[3],
+            "total_chars": int(row[4]),
+            "participant_count": int(row[5]),
+            "started_at": _iso_utc(row[6]),
+            "ended_at": _iso_utc(row[7]),
+            "end_reason": row[8],
+            "status": row[9],
+            "rank": int(row[10]) if row[10] is not None else None,
+            "correct_chars": int(row[11]) if row[11] is not None else None,
+            "wpm": round(float(row[12]), 2) if row[12] is not None else None,
+            "accuracy": round(float(row[13]), 2) if row[13] is not None else None,
+            "duration_ms": max(1, round(int(row[14]) / 1_000_000)) if row[14] is not None else None,
+            "finished_at": _iso_utc(row[15]),
+            "dnf_reason": row[16],
+        }
