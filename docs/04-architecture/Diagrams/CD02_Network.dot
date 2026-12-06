@@ -1,0 +1,17 @@
+digraph G { graph [bgcolor="white", fontname="DejaVu Sans", fontsize=11, pad=.15, nodesep=.28, ranksep=.45, splines=polyline]; node [fontname="DejaVu Sans", fontsize=10, shape=record, color="#222222", margin=".10,.06"]; edge [fontname="DejaVu Sans", fontsize=9, color="#333333", arrowsize=.7];
+
+TCP [label="{TCPServer|listener; max_clients\l|+ start(); stop()\l}"];
+UDP [label="{UDPDiscoveryServer|udp_socket; port\l|+ serve(); stop()\l}"];
+Registry [label="{ConnectionManager|connections; lock\l|+ register(); close_once()\l}"];
+Conn [label="{ClientConnection|connection_id; socket\lclosing; send_queue\l}"];
+Rx [label="{ReceiveWorker|frame_buffer\l|+ run()\l}"];
+Tx [label="{SendWorker|+ run()\l}"];
+Codec [label="{ProtocolCodec|+ encode(); decode()\l}"];
+Admission [label="{EventAdmission|sequence; lock\l|+ admit(event)\l}"];
+Coordinator [label="{StateCoordinator|business_queue; state\l|+ dispatch(event)\l}"];
+Scheduler [label="{Scheduler|+ schedule(); tick()\l}"];
+Publisher [label="{EventPublisher|+ publish(snapshot)\l}"];
+TCP -> Registry; Registry -> Conn [label="0..N"]; Conn -> Rx; Conn -> Tx; Rx -> Codec [style=dashed]; Tx -> Codec [style=dashed]; Rx -> Admission; Scheduler -> Admission; Admission -> Coordinator [label="FIFO"]; Coordinator -> Publisher; Publisher -> Conn [label="enqueue",style=dashed,constraint=false]; UDP -> Codec [style=dashed];
+{rank=same; TCP; UDP; Scheduler}; {rank=same; Rx; Tx};
+
+}

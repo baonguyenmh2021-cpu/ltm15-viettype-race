@@ -1,0 +1,19 @@
+digraph G {
+graph [rankdir=LR, bgcolor="white", pad=0.25, nodesep=0.35, ranksep=0.85, fontname="DejaVu Sans", fontsize=18, labelloc=t, label="Chat"];
+node [fontname="DejaVu Sans", fontsize=11, color="#343434", fontcolor="#141414", penwidth=1.1];
+edge [fontname="DejaVu Sans", fontsize=9, color="#555555", arrowsize=0.8];
+G [label="«actor»\nGuest" shape=box, style=rounded, margin="0.14,0.08"];
+P [label="«actor»\nPlayer" shape=box, style=rounded, margin="0.14,0.08"];
+T [label="«actor»\nParticipant\n(trừu tượng)" shape=box, style=rounded, margin="0.14,0.08"];
+G -> T [arrowhead=empty];
+P -> T [arrowhead=empty];
+{rank=same; G; P;}
+subgraph cluster_sys {
+label="VietType Race — system boundary"; color="#555555"; style=rounded; margin=20;
+node [shape=ellipse, style=solid, margin="0.18,0.11"];
+C21 [label="UC-21\nChat trong phòng" ];
+C22 [label="UC-22\nChat riêng" ];
+}
+T -> C21 [dir=none];
+T -> C22 [dir=none];
+}

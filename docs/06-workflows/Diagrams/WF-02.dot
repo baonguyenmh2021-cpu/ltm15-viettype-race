@@ -1,0 +1,35 @@
+digraph G {
+graph [rankdir=TB, bgcolor="white", pad=0.12, nodesep=0.22, ranksep=0.23, dpi=180, fontname="Liberation Sans", splines=polyline];
+node [fontname="Liberation Sans", fontsize=12, shape=box, style="rounded,filled", fillcolor="white", color="#555555", margin="0.12,0.06"];
+edge [fontname="Liberation Sans", fontsize=10, color="#555555", arrowsize=0.65];
+start [shape=circle, label="", width=0.14, height=0.14, fixedsize=true, fillcolor="#333333"];
+end [shape=doublecircle, label="", width=0.17, height=0.17, fixedsize=true, fillcolor="#333333"];
+n0 [label="[Client / User]\nDISCOVER qua UDP"];
+start -> n0;
+d0 [shape=diamond, style=filled, fillcolor="#f1f1f1", label="Có HERE hợp lệ?", margin="0.05,0.02"];
+x0 [label="Retry rồi nhập IP thủ công", style="rounded,dashed,filled", fillcolor="#f7f7f7", fontsize=10];
+n0 -> d0;
+d0 -> x0 [label="Không", constraint=false];
+{rank=same; d0; x0;}
+n1 [label="[Client / User]\nChọn IP và cổng TCP"];
+d0 -> n1 [label="Có"];
+n2 [label="[Server / Coordinator]\nAccept TCP"];
+n1 -> n2;
+d2 [shape=diamond, style=filled, fillcolor="#f1f1f1", label="Kết nối được?", margin="0.05,0.02"];
+x2 [label="Báo lỗi kết nối", style="rounded,dashed,filled", fillcolor="#f7f7f7", fontsize=10];
+n2 -> d2;
+d2 -> x2 [label="Không", constraint=false];
+{rank=same; d2; x2;}
+n3 [label="[Client / User]\nGửi HELLO"];
+d2 -> n3 [label="Có"];
+n4 [label="[Server / Coordinator]\nKiểm tra phiên bản"];
+n3 -> n4;
+d4 [shape=diamond, style=filled, fillcolor="#f1f1f1", label="Tương thích?", margin="0.05,0.02"];
+x4 [label="ERR 7 và đóng TCP", style="rounded,dashed,filled", fillcolor="#f7f7f7", fontsize=10];
+n4 -> d4;
+d4 -> x4 [label="Không", constraint=false];
+{rank=same; d4; x4;}
+n5 [label="[Client / User]\nMở màn hình xác thực"];
+d4 -> n5 [label="Có"];
+n5 -> end;
+}

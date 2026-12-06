@@ -1,0 +1,32 @@
+digraph G {
+graph [rankdir=TB, bgcolor="white", pad=0.12, nodesep=0.22, ranksep=0.23, dpi=180, fontname="Liberation Sans", splines=polyline];
+node [fontname="Liberation Sans", fontsize=12, shape=box, style="rounded,filled", fillcolor="white", color="#555555", margin="0.12,0.06"];
+edge [fontname="Liberation Sans", fontsize=10, color="#555555", arrowsize=0.65];
+start [shape=circle, label="", width=0.14, height=0.14, fixedsize=true, fillcolor="#333333"];
+end [shape=doublecircle, label="", width=0.17, height=0.17, fixedsize=true, fillcolor="#333333"];
+n0 [label="[Client / User]\nFINISH với race_id, content"];
+start -> n0;
+n1 [label="[Server / Coordinator]\nAdmission timestamp và sequence"];
+n0 -> n1;
+n2 [label="[Server / Coordinator]\nKiểm tra quyền, race, trạng thái,\ndeadline"];
+n1 -> n2;
+d2 [shape=diamond, style=filled, fillcolor="#f1f1f1", label="Hợp lệ?", margin="0.05,0.02"];
+x2 [label="ERR, không cấp Rank", style="rounded,dashed,filled", fillcolor="#f7f7f7", fontsize=10];
+n2 -> d2;
+d2 -> x2 [label="Không", constraint=false];
+{rank=same; d2; x2;}
+n3 [label="[Server / Coordinator]\nNFC, độ dài và thời lượng"];
+d2 -> n3 [label="Có"];
+d3 [shape=diamond, style=filled, fillcolor="#f1f1f1", label="Hợp lệ?", margin="0.05,0.02"];
+x3 [label="ERR, không cấp Rank", style="rounded,dashed,filled", fillcolor="#f7f7f7", fontsize=10];
+n3 -> d3;
+d3 -> x3 [label="Không", constraint=false];
+{rank=same; d3; x3;}
+n4 [label="[Server / Coordinator]\nWPM = 12C/T; Accuracy = C/L × 100"];
+d3 -> n4 [label="Có"];
+n5 [label="[Server / Coordinator]\nCấp Rank theo thứ tự FINISH hợp lệ"];
+n4 -> n5;
+n6 [label="[Client / User]\nOK với kết quả cá nhân"];
+n5 -> n6;
+n6 -> end;
+}

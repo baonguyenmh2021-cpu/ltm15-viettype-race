@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1510" height="1115" viewBox="0 0 1510 1115">
+<rect width="1510" height="1115" fill="white"/>
+<g font-family="DejaVu Sans, sans-serif">
+<text x="70" y="35" font-size="26" font-weight="bold" fill="#223548">LTM15 | VietType Race — Logical ERD v0.1</text>
+<text x="70" y="60" font-size="15" fill="#526071">Draft • 5 core tables + 1 optional table (P2) • PostgreSQL-oriented logical types</text>
+<polyline points="470,180 560,180" fill="none" stroke="#52687c" stroke-width="2"/>
+<polyline points="270,130 270,92 1250,92 1250,130" fill="none" stroke="#52687c" stroke-width="2"/>
+<polyline points="960,220 1050,220" fill="none" stroke="#52687c" stroke-width="2"/>
+<polyline points="1130,466 1130,560 760,560 760,650" fill="none" stroke="#52687c" stroke-width="2"/>
+<polyline points="560,730 470,730" fill="none" stroke="#52687c" stroke-width="2"/>
+<polyline points="270,438 270,650" fill="none" stroke="#52687c" stroke-width="2"/>
+<polyline points="70,300 28,300 28,1040 1250,1040 1250,877" fill="none" stroke="#52687c" stroke-width="2" stroke-dasharray="7 5"/>
+<polyline points="1350,466 1350,650" fill="none" stroke="#52687c" stroke-width="2" stroke-dasharray="7 5"/>
+<rect x="70" y="130" width="400" height="308" rx="4" fill="white" stroke="#6a7c8e" stroke-width="1.6"/>
+<rect x="71" y="131" width="398" height="37" rx="3" fill="#dce8f4"/>
+<text x="82" y="155" font-size="19" font-weight="bold" fill="#223548">accounts</text>
+<text x="82" y="187" font-size="15" fill="#253547">account_id</text><text x="277" y="187" font-size="14" fill="#526071">bigint</text><text x="393" y="187" font-size="13" fill="#253547">PK</text>
+<rect x="71" y="195" width="398" height="27" fill="#f5f7f9"/>
+<text x="82" y="214" font-size="15" fill="#253547">username</text><text x="277" y="214" font-size="14" fill="#526071">varchar(24)</text><text x="393" y="214" font-size="13" fill="#253547">UQ · NN</text>
+<text x="82" y="241" font-size="15" fill="#253547">display_name</text><text x="277" y="241" font-size="14" fill="#526071">varchar(50)</text><text x="393" y="241" font-size="13" fill="#253547">NN</text>
+<rect x="71" y="249" width="398" height="27" fill="#f5f7f9"/>
+<text x="82" y="268" font-size="15" fill="#253547">password_hash</text><text x="277" y="268" font-size="14" fill="#526071">bytea</text><text x="393" y="268" font-size="13" fill="#253547">NN</text>
+<text x="82" y="295" font-size="15" fill="#253547">password_salt</text><text x="277" y="295" font-size="14" fill="#526071">bytea</text><text x="393" y="295" font-size="13" fill="#253547">NN</text>
+<rect x="71" y="303" width="398" height="27" fill="#f5f7f9"/>
+<text x="82" y="322" font-size="15" fill="#253547">password_iterations</text><text x="277" y="322" font-size="14" fill="#526071">integer</text><text x="393" y="322" font-size="13" fill="#253547">NN</text>
+<text x="82" y="349" font-size="15" fill="#253547">role</text><text x="277" y="349" font-size="14" fill="#526071">varchar(6)</text><text x="393" y="349" font-size="13" fill="#253547">NN</text>
+<rect x="71" y="357" width="398" height="27" fill="#f5f7f9"/>
+<text x="82" y="376" font-size="15" fill="#253547">status</text><text x="277" y="376" font-size="14" fill="#526071">varchar(6)</text><text x="393" y="376" font-size="13" fill="#253547">NN</text>
+<text x="82" y="403" font-size="15" fill="#253547">created_at</text><text x="277" y="403" font-size="14" fill="#526071">timestamptz</text><text x="393" y="403" font-size="13" fill="#253547">NN</text>
+<rect x="71" y="411" width="398" height="27" fill="#f5f7f9"/>
+<text x="82" y="430" font-size="15" fill="#253547">updated_at</text><text x="277" y="430" font-size="14" fill="#526071">timestamptz</text><text x="393" y="430" font-size="13" fill="#253547">NN</text>
+<rect x="560" y="130" width="400" height="146" rx="4" fill="white" stroke="#6a7c8e" stroke-width="1.6"/>
+<rect x="561" y="131" width="398" height="37" rx="3" fill="#dce8f4"/>
+<text x="572" y="155" font-size="19" font-weight="bold" fill="#223548">typing_texts</text>
+<text x="572" y="187" font-size="15" fill="#253547">text_id</text><text x="767" y="187" font-size="14" fill="#526071">uuid</text><text x="883" y="187" font-size="13" fill="#253547">PK</text>
+<rect x="561" y="195" width="398" height="27" fill="#f5f7f9"/>
+<text x="572" y="214" font-size="15" fill="#253547">status</text><text x="767" y="214" font-size="14" fill="#526071">varchar(8)</text><text x="883" y="214" font-size="13" fill="#253547">NN</text>
+<text x="572" y="241" font-size="15" fill="#253547">created_by</text><text x="767" y="241" font-size="14" fill="#526071">bigint</text><text x="883" y="241" font-size="13" fill="#253547">FK · NN</text>
+<rect x="561" y="249" width="398" height="27" fill="#f5f7f9"/>
+<text x="572" y="268" font-size="15" fill="#253547">created_at</text><text x="767" y="268" font-size="14" fill="#526071">timestamptz</text><text x="883" y="268" font-size="13" fill="#253547">NN</text>
+<rect x="1050" y="130" width="400" height="336" rx="4" fill="white" stroke="#6a7c8e" stroke-width="1.6"/>
+<rect x="1051" y="131" width="398" height="37" rx="3" fill="#dce8f4"/>
+<text x="1062" y="155" font-size="19" font-weight="bold" fill="#223548">typing_text_versions</text>
+<text x="1062" y="187" font-size="15" fill="#253547">text_version_id</text><text x="1257" y="187" font-size="14" fill="#526071">uuid</text><text x="1373" y="187" font-size="13" fill="#253547">PK</text>
+<rect x="1051" y="195" width="398" height="27" fill="#f5f7f9"/>
+<text x="1062" y="214" font-size="15" fill="#253547">text_id</text><text x="1257" y="214" font-size="14" fill="#526071">uuid</text><text x="1373" y="214" font-size="13" fill="#253547">FK · NN</text>
+<text x="1062" y="241" font-size="15" fill="#253547">version_no</text><text x="1257" y="241" font-size="14" fill="#526071">integer</text><text x="1373" y="241" font-size="13" fill="#253547">NN</text>
+<rect x="1051" y="249" width="398" height="27" fill="#f5f7f9"/>
+<text x="1062" y="268" font-size="15" fill="#253547">title</text><text x="1257" y="268" font-size="14" fill="#526071">varchar(100)</text><text x="1373" y="268" font-size="13" fill="#253547">NN</text>
+<text x="1062" y="295" font-size="15" fill="#253547">difficulty</text><text x="1257" y="295" font-size="14" fill="#526071">varchar(6)</text><text x="1373" y="295" font-size="13" fill="#253547">NN</text>
+<rect x="1051" y="303" width="398" height="27" fill="#f5f7f9"/>
+<text x="1062" y="322" font-size="15" fill="#253547">char_count</text><text x="1257" y="322" font-size="14" fill="#526071">integer</text><text x="1373" y="322" font-size="13" fill="#253547">NN</text>
+<text x="1062" y="349" font-size="15" fill="#253547">file_path</text><text x="1257" y="349" font-size="14" fill="#526071">varchar(255)</text><text x="1373" y="349" font-size="13" fill="#253547">UQ · NN</text>
+<rect x="1051" y="357" width="398" height="27" fill="#f5f7f9"/>
+<text x="1062" y="376" font-size="15" fill="#253547">content_hash</text><text x="1257" y="376" font-size="14" fill="#526071">char(64)</text><text x="1373" y="376" font-size="13" fill="#253547">NN</text>
+<text x="1062" y="403" font-size="15" fill="#253547">created_by</text><text x="1257" y="403" font-size="14" fill="#526071">bigint</text><text x="1373" y="403" font-size="13" fill="#253547">FK · NN</text>
+<rect x="1051" y="411" width="398" height="27" fill="#f5f7f9"/>
+<text x="1062" y="430" font-size="15" fill="#253547">created_at</text><text x="1257" y="430" font-size="14" fill="#526071">timestamptz</text><text x="1373" y="430" font-size="13" fill="#253547">NN</text>
+<text x="1062" y="456" font-size="14" fill="#526071">UQ (text_id, version_no)</text>
+<rect x="70" y="650" width="400" height="329" rx="4" fill="white" stroke="#6a7c8e" stroke-width="1.6"/>
+<rect x="71" y="651" width="398" height="37" rx="3" fill="#dce8f4"/>
+<text x="82" y="675" font-size="19" font-weight="bold" fill="#223548">race_results</text>
+<text x="82" y="707" font-size="15" fill="#253547">result_id</text><text x="277" y="707" font-size="14" fill="#526071">bigint</text><text x="393" y="707" font-size="13" fill="#253547">PK</text>
+<rect x="71" y="715" width="398" height="27" fill="#f5f7f9"/>
+<text x="82" y="734" font-size="15" fill="#253547">race_id</text><text x="277" y="734" font-size="14" fill="#526071">uuid</text><text x="393" y="734" font-size="13" fill="#253547">FK · NN</text>
+<text x="82" y="761" font-size="15" fill="#253547">account_id</text><text x="277" y="761" font-size="14" fill="#526071">bigint</text><text x="393" y="761" font-size="13" fill="#253547">FK · NN</text>
+<rect x="71" y="769" width="398" height="27" fill="#f5f7f9"/>
+<text x="82" y="788" font-size="15" fill="#253547">status</text><text x="277" y="788" font-size="14" fill="#526071">varchar(9)</text><text x="393" y="788" font-size="13" fill="#253547">NN</text>
+<text x="82" y="815" font-size="15" fill="#253547">rank</text><text x="277" y="815" font-size="14" fill="#526071">smallint</text><text x="393" y="815" font-size="13" fill="#253547">NULL</text>
+<rect x="71" y="823" width="398" height="27" fill="#f5f7f9"/>
+<text x="82" y="842" font-size="15" fill="#253547">correct_chars</text><text x="277" y="842" font-size="14" fill="#526071">integer</text><text x="393" y="842" font-size="13" fill="#253547">NULL</text>
+<text x="82" y="869" font-size="15" fill="#253547">duration_ns</text><text x="277" y="869" font-size="14" fill="#526071">bigint</text><text x="393" y="869" font-size="13" fill="#253547">NULL</text>
+<rect x="71" y="877" width="398" height="27" fill="#f5f7f9"/>
+<text x="82" y="896" font-size="15" fill="#253547">finished_at</text><text x="277" y="896" font-size="14" fill="#526071">timestamptz</text><text x="393" y="896" font-size="13" fill="#253547">NULL</text>
+<text x="82" y="923" font-size="15" fill="#253547">dnf_reason</text><text x="277" y="923" font-size="14" fill="#526071">varchar(20)</text><text x="393" y="923" font-size="13" fill="#253547">NULL</text>
+<text x="82" y="949" font-size="14" fill="#526071">UQ (race_id, account_id)</text>
+<text x="82" y="970" font-size="14" fill="#526071">UQ (race_id, rank)</text>
+<rect x="560" y="650" width="400" height="200" rx="4" fill="white" stroke="#6a7c8e" stroke-width="1.6"/>
+<rect x="561" y="651" width="398" height="37" rx="3" fill="#dce8f4"/>
+<text x="572" y="675" font-size="19" font-weight="bold" fill="#223548">races</text>
+<text x="572" y="707" font-size="15" fill="#253547">race_id</text><text x="767" y="707" font-size="14" fill="#526071">uuid</text><text x="883" y="707" font-size="13" fill="#253547">PK</text>
+<rect x="561" y="715" width="398" height="27" fill="#f5f7f9"/>
+<text x="572" y="734" font-size="15" fill="#253547">text_version_id</text><text x="767" y="734" font-size="14" fill="#526071">uuid</text><text x="883" y="734" font-size="13" fill="#253547">FK · NN</text>
+<text x="572" y="761" font-size="15" fill="#253547">started_at</text><text x="767" y="761" font-size="14" fill="#526071">timestamptz</text><text x="883" y="761" font-size="13" fill="#253547">NN</text>
+<rect x="561" y="769" width="398" height="27" fill="#f5f7f9"/>
+<text x="572" y="788" font-size="15" fill="#253547">ended_at</text><text x="767" y="788" font-size="14" fill="#526071">timestamptz</text><text x="883" y="788" font-size="13" fill="#253547">NN</text>
+<text x="572" y="815" font-size="15" fill="#253547">participant_count</text><text x="767" y="815" font-size="14" fill="#526071">smallint</text><text x="883" y="815" font-size="13" fill="#253547">NN</text>
+<rect x="561" y="823" width="398" height="27" fill="#f5f7f9"/>
+<text x="572" y="842" font-size="15" fill="#253547">end_reason</text><text x="767" y="842" font-size="14" fill="#526071">varchar(20)</text><text x="883" y="842" font-size="13" fill="#253547">NN</text>
+<rect x="1050" y="650" width="400" height="227" rx="4" fill="white" stroke="#6a7c8e" stroke-width="1.6"/>
+<rect x="1051" y="651" width="398" height="37" rx="3" fill="#e6e9ec"/>
+<text x="1062" y="675" font-size="19" font-weight="bold" fill="#223548">solo_results (P2)</text>
+<text x="1062" y="707" font-size="15" fill="#253547">practice_id</text><text x="1257" y="707" font-size="14" fill="#526071">uuid</text><text x="1373" y="707" font-size="13" fill="#253547">PK</text>
+<rect x="1051" y="715" width="398" height="27" fill="#f5f7f9"/>
+<text x="1062" y="734" font-size="15" fill="#253547">account_id</text><text x="1257" y="734" font-size="14" fill="#526071">bigint</text><text x="1373" y="734" font-size="13" fill="#253547">FK · NN</text>
+<text x="1062" y="761" font-size="15" fill="#253547">text_version_id</text><text x="1257" y="761" font-size="14" fill="#526071">uuid</text><text x="1373" y="761" font-size="13" fill="#253547">FK · NN</text>
+<rect x="1051" y="769" width="398" height="27" fill="#f5f7f9"/>
+<text x="1062" y="788" font-size="15" fill="#253547">correct_chars</text><text x="1257" y="788" font-size="14" fill="#526071">integer</text><text x="1373" y="788" font-size="13" fill="#253547">NN</text>
+<text x="1062" y="815" font-size="15" fill="#253547">duration_ns</text><text x="1257" y="815" font-size="14" fill="#526071">bigint</text><text x="1373" y="815" font-size="13" fill="#253547">NN</text>
+<rect x="1051" y="823" width="398" height="27" fill="#f5f7f9"/>
+<text x="1062" y="842" font-size="15" fill="#253547">started_at</text><text x="1257" y="842" font-size="14" fill="#526071">timestamptz</text><text x="1373" y="842" font-size="13" fill="#253547">NN</text>
+<text x="1062" y="869" font-size="15" fill="#253547">finished_at</text><text x="1257" y="869" font-size="14" fill="#526071">timestamptz</text><text x="1373" y="869" font-size="13" fill="#253547">NN</text>
+<line x1="477.0" y1="187.0" x2="477.0" y2="173.0" stroke="#52687c" stroke-width="2"/>
+<line x1="485.0" y1="187.0" x2="485.0" y2="173.0" stroke="#52687c" stroke-width="2"/>
+<line x1="547.0" y1="180.0" x2="560.0" y2="187.0" stroke="#52687c" stroke-width="2"/>
+<line x1="547.0" y1="180.0" x2="560.0" y2="173.0" stroke="#52687c" stroke-width="2"/>
+<circle cx="538.0" cy="180.0" r="5" fill="white" stroke="#52687c" stroke-width="2"/>
+<line x1="277.0" y1="123.0" x2="263.0" y2="123.0" stroke="#52687c" stroke-width="2"/>
+<line x1="277.0" y1="115.0" x2="263.0" y2="115.0" stroke="#52687c" stroke-width="2"/>
+<line x1="1250.0" y1="117.0" x2="1243.0" y2="130.0" stroke="#52687c" stroke-width="2"/>
+<line x1="1250.0" y1="117.0" x2="1257.0" y2="130.0" stroke="#52687c" stroke-width="2"/>
+<circle cx="1250.0" cy="108.0" r="5" fill="white" stroke="#52687c" stroke-width="2"/>
+<line x1="967.0" y1="227.0" x2="967.0" y2="213.0" stroke="#52687c" stroke-width="2"/>
+<line x1="975.0" y1="227.0" x2="975.0" y2="213.0" stroke="#52687c" stroke-width="2"/>
+<line x1="1037.0" y1="220.0" x2="1050.0" y2="227.0" stroke="#52687c" stroke-width="2"/>
+<line x1="1037.0" y1="220.0" x2="1050.0" y2="213.0" stroke="#52687c" stroke-width="2"/>
+<line x1="1029.0" y1="213.0" x2="1029.0" y2="227.0" stroke="#52687c" stroke-width="2"/>
+<line x1="1123.0" y1="473.0" x2="1137.0" y2="473.0" stroke="#52687c" stroke-width="2"/>
+<line x1="1123.0" y1="481.0" x2="1137.0" y2="481.0" stroke="#52687c" stroke-width="2"/>
+<line x1="760.0" y1="637.0" x2="753.0" y2="650.0" stroke="#52687c" stroke-width="2"/>
+<line x1="760.0" y1="637.0" x2="767.0" y2="650.0" stroke="#52687c" stroke-width="2"/>
+<circle cx="760.0" cy="628.0" r="5" fill="white" stroke="#52687c" stroke-width="2"/>
+<line x1="553.0" y1="723.0" x2="553.0" y2="737.0" stroke="#52687c" stroke-width="2"/>
+<line x1="545.0" y1="723.0" x2="545.0" y2="737.0" stroke="#52687c" stroke-width="2"/>
+<line x1="483.0" y1="730.0" x2="470.0" y2="723.0" stroke="#52687c" stroke-width="2"/>
+<line x1="483.0" y1="730.0" x2="470.0" y2="737.0" stroke="#52687c" stroke-width="2"/>
+<line x1="491.0" y1="737.0" x2="491.0" y2="723.0" stroke="#52687c" stroke-width="2"/>
+<line x1="263.0" y1="445.0" x2="277.0" y2="445.0" stroke="#52687c" stroke-width="2"/>
+<line x1="263.0" y1="453.0" x2="277.0" y2="453.0" stroke="#52687c" stroke-width="2"/>
+<line x1="270.0" y1="637.0" x2="263.0" y2="650.0" stroke="#52687c" stroke-width="2"/>
+<line x1="270.0" y1="637.0" x2="277.0" y2="650.0" stroke="#52687c" stroke-width="2"/>
+<circle cx="270.0" cy="628.0" r="5" fill="white" stroke="#52687c" stroke-width="2"/>
+<line x1="63.0" y1="293.0" x2="63.0" y2="307.0" stroke="#52687c" stroke-width="2"/>
+<line x1="55.0" y1="293.0" x2="55.0" y2="307.0" stroke="#52687c" stroke-width="2"/>
+<line x1="1250.0" y1="890.0" x2="1257.0" y2="877.0" stroke="#52687c" stroke-width="2"/>
+<line x1="1250.0" y1="890.0" x2="1243.0" y2="877.0" stroke="#52687c" stroke-width="2"/>
+<circle cx="1250.0" cy="899.0" r="5" fill="white" stroke="#52687c" stroke-width="2"/>
+<line x1="1343.0" y1="473.0" x2="1357.0" y2="473.0" stroke="#52687c" stroke-width="2"/>
+<line x1="1343.0" y1="481.0" x2="1357.0" y2="481.0" stroke="#52687c" stroke-width="2"/>
+<line x1="1350.0" y1="637.0" x2="1343.0" y2="650.0" stroke="#52687c" stroke-width="2"/>
+<line x1="1350.0" y1="637.0" x2="1357.0" y2="650.0" stroke="#52687c" stroke-width="2"/>
+<circle cx="1350.0" cy="628.0" r="5" fill="white" stroke="#52687c" stroke-width="2"/>
+<text x="70" y="1082" font-size="14" fill="#526071">PK = primary key · FK = foreign key · UQ = unique · NN = not null · NULL = optional · Dashed = P2 relationship</text>
+<text x="70" y="1102" font-size="14" fill="#526071">Crow’s foot: many; circle: optional; bar: mandatory. Every saved race has at least one Player result (proposed).</text></g></svg>

@@ -1,0 +1,22 @@
+digraph G {
+graph [rankdir=LR, bgcolor="white", pad=0.25, nodesep=0.35, ranksep=0.85, fontname="DejaVu Sans", fontsize=18, labelloc=t, label="Administration"];
+node [fontname="DejaVu Sans", fontsize=11, color="#343434", fontcolor="#141414", penwidth=1.1];
+edge [fontname="DejaVu Sans", fontsize=9, color="#555555", arrowsize=0.8];
+A [label="«actor»\nAdmin" shape=box, style=rounded, margin="0.14,0.08"];
+subgraph cluster_sys {
+label="VietType Race — system boundary"; color="#555555"; style=rounded; margin=20;
+node [shape=ellipse, style=solid, margin="0.18,0.11"];
+C27 [label="UC-27\nXem kho đoạn văn" ];
+C28 [label="UC-28\nThêm đoạn văn" ];
+C29 [label="UC-29\nChỉnh sửa đoạn văn" ];
+C30 [label="UC-30\nNgừng sử dụng đoạn văn" ];
+C31 [label="UC-31\nXem thống kê hệ thống" ];
+C32 [label="UC-32\nKhóa và mở khóa tài khoản (P2)" ];
+}
+A -> C27 [dir=none];
+A -> C28 [dir=none];
+A -> C29 [dir=none];
+A -> C30 [dir=none];
+A -> C31 [dir=none];
+A -> C32 [dir=none];
+}

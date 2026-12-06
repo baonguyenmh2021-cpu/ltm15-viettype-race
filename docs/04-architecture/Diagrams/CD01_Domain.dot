@@ -1,0 +1,23 @@
+digraph G { graph [bgcolor="white", fontname="DejaVu Sans", fontsize=11, pad=.15, nodesep=.28, ranksep=.45, splines=polyline]; node [fontname="DejaVu Sans", fontsize=10, shape=record, color="#222222", margin=".10,.06"]; edge [fontname="DejaVu Sans", fontsize=9, color="#333333", arrowsize=.7];
+
+rankdir=TB;
+Account [label="{Account|account_id; username\ldisplay_name; role; status\l}"];
+Session [label="{Session|session_id; connection_id\lrole; account_id?; activity\l}"];
+Room [label="{Room|room_id; capacity; host_id\lstate; difficulty; wait_deadline\l|+ add_member()\l+ remove_member()\l}"];
+Member [label="{RoomMember|session_id; joined_seq\lready\l}"];
+Race [label="{Race|race_id; state; text_version_id\lgo_at_ns; deadline_ns\l|+ start()\l+ finalize()\l}"];
+Participant [label="{RaceParticipant|participant_id; account_id?\lstatus; correct_chars\l|+ complete()\l+ mark_dnf()\l}"];
+Result [label="{RaceResult|rank?; duration_ns?\lwpm?; accuracy?; reason?\lfinished_at?\l}"];
+Text [label="{TextDocument|text_id; status\lcurrent_version_id\l}"];
+Version [label="{TextVersion|version_id; difficulty\lchar_count; path; checksum\l}"];
+Account -> Session [dir=none,taillabel="0..1",headlabel="0..1",label="active"];
+Session -> Member [dir=none,taillabel="1",headlabel="0..1"];
+Room -> Member [dir=both,arrowtail=diamond,arrowhead=none,taillabel="1",headlabel="0..8"];
+Room -> Race [dir=none,taillabel="1",headlabel="0..*",label="organizes"];
+Race -> Participant [dir=both,arrowtail=diamond,arrowhead=none,taillabel="1",headlabel="2..8",label="at GO"];
+Participant -> Result [dir=none,taillabel="1",headlabel="0..1"];
+Text -> Version [dir=none,taillabel="1",headlabel="1..*"];
+Race -> Version [dir=none,taillabel="0..*",headlabel="1"];
+{rank=same; Account; Room; Text}; {rank=same; Session; Race};
+
+}

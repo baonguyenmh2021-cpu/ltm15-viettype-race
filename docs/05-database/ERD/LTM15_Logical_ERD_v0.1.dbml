@@ -1,0 +1,109 @@
+// VietType Race – Logical ERD, draft v0.1
+// PostgreSQL-oriented types; SQLite mapping and SQL pending.
+// solo_results is optional P2. Do not deploy DBML-generated SQL without review.
+// Derived WPM, accuracy and total_chars are not stored.
+
+Table accounts {
+  account_id bigint [pk, not null, increment]
+  username varchar(24) [not null, unique]
+  display_name varchar(50) [not null]
+  password_hash bytea [not null]
+  password_salt bytea [not null]
+  password_iterations integer [not null]
+  role varchar(6) [not null]
+  status varchar(6) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  checks {
+    `role IN ('PLAYER','ADMIN')` [name: 'ck_accounts_1']
+    `status IN ('ACTIVE','LOCKED')` [name: 'ck_accounts_2']
+    `password_iterations > 0` [name: 'ck_accounts_3']
+  }
+}
+
+Table typing_texts {
+  text_id uuid [pk, not null]
+  status varchar(8) [not null]
+  created_by bigint [not null]
+  created_at timestamptz [not null]
+  checks {
+    `status IN ('ACTIVE','INACTIVE')` [name: 'ck_typing_texts_1']
+  }
+}
+
+Table typing_text_versions {
+  text_version_id uuid [pk, not null]
+  text_id uuid [not null]
+  version_no integer [not null]
+  title varchar(100) [not null]
+  difficulty varchar(6) [not null]
+  char_count integer [not null]
+  file_path varchar(255) [not null, unique]
+  content_hash char(64) [not null]
+  created_by bigint [not null]
+  created_at timestamptz [not null]
+  indexes {
+    (text_id, version_no) [unique]
+  }
+  checks {
+    `version_no > 0` [name: 'ck_typing_text_versions_1']
+    `(difficulty = 'EASY' AND char_count BETWEEN 50 AND 100) OR (difficulty = 'MEDIUM' AND char_count BETWEEN 101 AND 250) OR (difficulty = 'HARD' AND char_count BETWEEN 251 AND 500)` [name: 'ck_typing_text_versions_2']
+  }
+}
+
+Table races {
+  race_id uuid [pk, not null]
+  text_version_id uuid [not null]
+  started_at timestamptz [not null]
+  ended_at timestamptz [not null]
+  participant_count smallint [not null]
+  end_reason varchar(20) [not null]
+  checks {
+    `participant_count BETWEEN 2 AND 8` [name: 'ck_races_1']
+    `end_reason IN ('ALL_TERMINAL','TIMEOUT','SERVER_SHUTDOWN')` [name: 'ck_races_2']
+  }
+}
+
+Table race_results {
+  result_id bigint [pk, not null, increment]
+  race_id uuid [not null]
+  account_id bigint [not null]
+  status varchar(9) [not null]
+  rank smallint [null]
+  correct_chars integer [null]
+  duration_ns bigint [null]
+  finished_at timestamptz [null]
+  dnf_reason varchar(20) [null]
+  indexes {
+    (race_id, account_id) [unique]
+    (race_id, rank) [unique]
+  }
+  checks {
+    `(status = 'COMPLETED' AND rank IS NOT NULL AND rank BETWEEN 1 AND 8 AND correct_chars IS NOT NULL AND correct_chars BETWEEN 0 AND 500 AND duration_ns IS NOT NULL AND duration_ns BETWEEN 1 AND 180000000000 AND finished_at IS NOT NULL AND dnf_reason IS NULL) OR (status = 'DNF' AND rank IS NULL AND correct_chars IS NULL AND duration_ns IS NULL AND finished_at IS NULL AND dnf_reason IS NOT NULL AND dnf_reason IN ('DISCONNECTED','LEFT_ROOM','TIMEOUT','SERVER_SHUTDOWN','ACCOUNT_LOCKED'))` [name: 'ck_race_results_1']
+  }
+  Note: 'Player only. Cross-table checks and immutable results enforced in service/transaction. Rank gaps allowed for Guests.'
+}
+
+Table solo_results {
+  practice_id uuid [pk, not null]
+  account_id bigint [not null]
+  text_version_id uuid [not null]
+  correct_chars integer [not null]
+  duration_ns bigint [not null]
+  started_at timestamptz [not null]
+  finished_at timestamptz [not null]
+  checks {
+    `correct_chars BETWEEN 0 AND 500` [name: 'ck_solo_results_1']
+    `duration_ns BETWEEN 1 AND 180000000000` [name: 'ck_solo_results_2']
+  }
+  Note: 'Optional P2; completed Player practice only.'
+}
+
+Ref: accounts.account_id < typing_texts.created_by [delete: restrict, update: restrict]
+Ref: accounts.account_id < typing_text_versions.created_by [delete: restrict, update: restrict]
+Ref: typing_texts.text_id < typing_text_versions.text_id [delete: restrict, update: restrict]
+Ref: typing_text_versions.text_version_id < races.text_version_id [delete: restrict, update: restrict]
+Ref: races.race_id < race_results.race_id [delete: restrict, update: restrict]
+Ref: accounts.account_id < race_results.account_id [delete: restrict, update: restrict]
+Ref: accounts.account_id < solo_results.account_id [delete: restrict, update: restrict]
+Ref: typing_text_versions.text_version_id < solo_results.text_version_id [delete: restrict, update: restrict]

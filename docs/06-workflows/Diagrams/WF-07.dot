@@ -1,0 +1,37 @@
+digraph G {
+graph [rankdir=TB, bgcolor="white", pad=0.12, nodesep=0.22, ranksep=0.23, dpi=180, fontname="Liberation Sans", splines=polyline];
+node [fontname="Liberation Sans", fontsize=12, shape=box, style="rounded,filled", fillcolor="white", color="#555555", margin="0.12,0.06"];
+edge [fontname="Liberation Sans", fontsize=10, color="#555555", arrowsize=0.65];
+start [shape=circle, label="", width=0.14, height=0.14, fixedsize=true, fillcolor="#333333"];
+end [shape=doublecircle, label="", width=0.17, height=0.17, fixedsize=true, fillcolor="#333333"];
+n0 [label="[Server / Coordinator]\nĐủ 2 người, duy trì timer 30s"];
+start -> n0;
+n1 [label="[Client / User]\nREADY hoặc Host SET_DIFFICULTY"];
+n0 -> n1;
+n2 [label="[Server / Coordinator]\nAllReady hoặc hết 30s"];
+n1 -> n2;
+d2 [shape=diamond, style=filled, fillcolor="#f1f1f1", label="Đủ điều kiện?", margin="0.05,0.02"];
+x2 [label="Chờ sự kiện mới", style="rounded,dashed,filled", fillcolor="#f7f7f7", fontsize=10];
+n2 -> d2;
+d2 -> x2 [label="Không", constraint=false];
+{rank=same; d2; x2;}
+n3 [label="[Worker / Storage]\nChuẩn bị Text Version phù hợp"];
+d2 -> n3 [label="Có"];
+n4 [label="[Server / Coordinator]\nKiểm tra lại điều kiện và token"];
+n3 -> n4;
+d4 [shape=diamond, style=filled, fillcolor="#f1f1f1", label="Còn hợp lệ?", margin="0.05,0.02"];
+x4 [label="WAITING, không tạo trùng", style="rounded,dashed,filled", fillcolor="#f7f7f7", fontsize=10];
+n4 -> d4;
+d4 -> x4 [label="Không", constraint=false];
+{rank=same; d4; x4;}
+n5 [label="[Server / Coordinator]\nTEXT, COUNTDOWN 3–2–1"];
+d4 -> n5 [label="Có"];
+d5 [shape=diamond, style=filled, fillcolor="#f1f1f1", label="Còn ít nhất 2?", margin="0.05,0.02"];
+x5 [label="RACE_CANCELLED, WAITING", style="rounded,dashed,filled", fillcolor="#f7f7f7", fontsize=10];
+n5 -> d5;
+d5 -> x5 [label="Không", constraint=false];
+{rank=same; d5; x5;}
+n6 [label="[Server / Coordinator]\nChốt roster và mốc GO"];
+d5 -> n6 [label="Có"];
+n6 -> end;
+}

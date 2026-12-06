@@ -77,7 +77,7 @@ ltm15-viettype-race/
 ├── tests/                     # 44 file unit test + 12 file integration test
 ├── data/                      # Dữ liệu cục bộ trên máy chủ (các file văn bản gõ phím .txt không commit)
 ├── docker/                    # Cấu hình Docker (postgres, pgadmin)
-├── docs/                      # Thư mục lưu tài liệu bổ sung theo giai đoạn
+├── docs/                      # Bộ tài liệu thiết kế dự án (SRS, Use Cases, Protocol, Kiến trúc, DB, Workflow, UI/UX)
 ├── assets/                    # Tài nguyên giao diện (branding, icons, vehicles)
 └── tools/                     # Công cụ hỗ trợ cục bộ
 ```

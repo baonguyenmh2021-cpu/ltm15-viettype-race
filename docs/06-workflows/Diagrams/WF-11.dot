@@ -1,0 +1,27 @@
+digraph G {
+graph [rankdir=TB, bgcolor="white", pad=0.12, nodesep=0.22, ranksep=0.23, dpi=180, fontname="Liberation Sans", splines=polyline];
+node [fontname="Liberation Sans", fontsize=12, shape=box, style="rounded,filled", fillcolor="white", color="#555555", margin="0.12,0.06"];
+edge [fontname="Liberation Sans", fontsize=10, color="#555555", arrowsize=0.65];
+start [shape=circle, label="", width=0.14, height=0.14, fixedsize=true, fillcolor="#333333"];
+end [shape=doublecircle, label="", width=0.17, height=0.17, fixedsize=true, fillcolor="#333333"];
+n0 [label="[Client / User]\nNhận nội dung gõ hoặc sửa"];
+start -> n0;
+n1 [label="[Client / User]\nChờ IME ổn định"];
+n0 -> n1;
+n2 [label="[Client / User]\nNFC và so từng code point"];
+n1 -> n2;
+n3 [label="[Client / User]\nTô xanh đúng, đỏ sai"];
+n2 -> n3;
+n4 [label="[Client / User]\nTính correct_chars, cập nhật rate\nlimiter"];
+n3 -> n4;
+n5 [label="[Client / User]\nĐủ độ dài"];
+n4 -> n5;
+d5 [shape=diamond, style=filled, fillcolor="#f1f1f1", label="Có?", margin="0.05,0.02"];
+x5 [label="Tiếp tục nhập/sửa", style="rounded,dashed,filled", fillcolor="#f7f7f7", fontsize=10];
+n5 -> d5;
+d5 -> x5 [label="Không", constraint=false];
+{rank=same; d5; x5;}
+n6 [label="[Client / User]\nYêu cầu FINISH, chờ phản hồi"];
+d5 -> n6 [label="Có"];
+n6 -> end;
+}

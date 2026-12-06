@@ -1,0 +1,25 @@
+digraph G {
+graph [rankdir=TB, bgcolor="white", pad=0.12, nodesep=0.22, ranksep=0.23, dpi=180, fontname="Liberation Sans", splines=polyline];
+node [fontname="Liberation Sans", fontsize=12, shape=box, style="rounded,filled", fillcolor="white", color="#555555", margin="0.12,0.06"];
+edge [fontname="Liberation Sans", fontsize=10, color="#555555", arrowsize=0.65];
+start [shape=circle, label="", width=0.14, height=0.14, fixedsize=true, fillcolor="#333333"];
+end [shape=doublecircle, label="", width=0.17, height=0.17, fixedsize=true, fillcolor="#333333"];
+n0 [label="[Client / User]\nTìm Server"];
+start -> n0;
+n1 [label="[Server / Coordinator]\nHELLO và xác thực"];
+n0 -> n1;
+d1 [shape=diamond, style=filled, fillcolor="#f1f1f1", label="Phiên hợp lệ?", margin="0.05,0.02"];
+x1 [label="Báo lỗi, thử lại", style="rounded,dashed,filled", fillcolor="#f7f7f7", fontsize=10];
+n1 -> d1;
+d1 -> x1 [label="Không", constraint=false];
+{rank=same; d1; x1;}
+n2 [label="[Server / Coordinator]\nPhân quyền phiên"];
+d1 -> n2 [label="Có"];
+n3 [label="[Client / User]\nLobby hoặc Admin Dashboard"];
+n2 -> n3;
+n4 [label="[Client / User]\nThực hiện nghiệp vụ"];
+n3 -> n4;
+n5 [label="[Server / Coordinator]\nLOGOUT hoặc QUIT"];
+n4 -> n5;
+n5 -> end;
+}

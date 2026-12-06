@@ -1,0 +1,247 @@
+ltm15-viettype-race/
+├── assets/
+│   ├── branding/
+│   ├── icons/
+│   └── vehicles/
+├── client/
+│   ├── features/
+│   │   ├── admin/
+│   │   │   ├── __init__.py
+│   │   │   ├── accounts_view.py
+│   │   │   ├── admin_controller.py
+│   │   │   ├── dashboard_view.py
+│   │   │   ├── network_stats_view.py
+│   │   │   ├── text_editor_dialog.py
+│   │   │   └── text_repository_view.py
+│   │   ├── auth/
+│   │   │   ├── __init__.py
+│   │   │   ├── auth_controller.py
+│   │   │   ├── login_view.py
+│   │   │   └── register_view.py
+│   │   ├── chat/
+│   │   │   ├── __init__.py
+│   │   │   ├── chat_controller.py
+│   │   │   └── chat_panel.py
+│   │   ├── connection/
+│   │   │   ├── __init__.py
+│   │   │   ├── connection_controller.py
+│   │   │   └── connection_view.py
+│   │   ├── lobby/
+│   │   │   ├── __init__.py
+│   │   │   ├── lobby_controller.py
+│   │   │   └── lobby_view.py
+│   │   ├── practice/
+│   │   │   ├── __init__.py
+│   │   │   ├── practice_controller.py
+│   │   │   ├── practice_result_view.py
+│   │   │   └── practice_view.py
+│   │   ├── profile/
+│   │   │   ├── __init__.py
+│   │   │   ├── profile_controller.py
+│   │   │   └── profile_view.py
+│   │   ├── race/
+│   │   │   ├── __init__.py
+│   │   │   ├── ime_handler.py
+│   │   │   ├── race_canvas.py
+│   │   │   ├── race_controller.py
+│   │   │   ├── race_view.py
+│   │   │   ├── result_view.py
+│   │   │   ├── typing_engine.py
+│   │   │   └── typing_widget.py
+│   │   ├── ranking/
+│   │   │   ├── __init__.py
+│   │   │   ├── history_view.py
+│   │   │   ├── leaderboard_view.py
+│   │   │   ├── ranking_controller.py
+│   │   │   └── records_view.py
+│   │   ├── room/
+│   │   │   ├── __init__.py
+│   │   │   ├── create_room_dialog.py
+│   │   │   ├── join_room_dialog.py
+│   │   │   ├── room_controller.py
+│   │   │   └── waiting_room_view.py
+│   │   └── __init__.py
+│   ├── network/
+│   │   ├── __init__.py
+│   │   ├── network_client.py
+│   │   ├── progress_limiter.py
+│   │   ├── receive_worker.py
+│   │   ├── request_tracker.py
+│   │   ├── send_worker.py
+│   │   └── udp_discovery.py
+│   ├── state/
+│   │   ├── __init__.py
+│   │   └── client_state.py
+│   ├── ui/
+│   │   ├── components/
+│   │   │   ├── __init__.py
+│   │   │   ├── controls.py
+│   │   │   ├── data_table.py
+│   │   │   ├── dialogs.py
+│   │   │   ├── feedback.py
+│   │   │   └── metric_card.py
+│   │   ├── __init__.py
+│   │   ├── app_shell.py
+│   │   ├── navigator.py
+│   │   └── theme.py
+│   ├── __init__.py
+│   ├── __main__.py
+│   ├── app.py
+│   └── config.py
+├── common/
+│   ├── __init__.py
+│   ├── commands.py
+│   ├── constants.py
+│   ├── enums.py
+│   ├── error_codes.py
+│   ├── models.py
+│   ├── protocol.py
+│   ├── text_utils.py
+│   └── validators.py
+├── data/
+│   ├── db/
+│   ├── logs/
+│   ├── temp/
+│   └── texts/
+├── database/
+│   ├── postgresql/
+│   │   ├── 01_schema_postgresql.sql
+│   │   ├── 02_solo_optional_postgresql.sql
+│   │   ├── 03_weekly_leaderboard_postgresql.sql
+│   │   ├── 04_personal_record_postgresql.sql
+│   │   └── 05_history_postgresql.sql
+│   ├── seed/
+│   │   └── texts/
+│   └── sqlite/
+│       ├── 01_schema_sqlite.sql
+│       ├── 02_solo_optional_sqlite.sql
+│       ├── 03_weekly_leaderboard_sqlite.sql
+│       ├── 04_personal_record_sqlite.sql
+│       └── 05_history_sqlite.sql
+├── docs/
+│   ├── 01-requirements/
+│   ├── 02-use-cases/
+│   ├── 03-protocol/
+│   ├── 04-architecture/
+│   ├── 05-database/
+│   ├── 06-workflows/
+│   ├── 07-ui-ux/
+│   └── 08-project-structure/
+├── experiments/
+│   ├── __init__.py
+│   ├── go_skew.py
+│   ├── helpers.py
+│   ├── progress_traffic.py
+│   └── results/
+├── server/
+│   ├── application/
+│   │   ├── __init__.py
+│   │   ├── authorization.py
+│   │   ├── command_dispatcher.py
+│   │   ├── coordinator.py
+│   │   ├── event_admission.py
+│   │   ├── event_publisher.py
+│   │   ├── events.py
+│   │   ├── lifecycle.py
+│   │   ├── scheduler.py
+│   │   └── worker_pool.py
+│   ├── business/
+│   │   ├── admin/
+│   │   │   ├── __init__.py
+│   │   │   ├── statistics_service.py
+│   │   │   └── text_service.py
+│   │   ├── auth/
+│   │   │   ├── __init__.py
+│   │   │   ├── auth_service.py
+│   │   │   ├── models.py
+│   │   │   └── session_service.py
+│   │   ├── chat/
+│   │   │   ├── __init__.py
+│   │   │   └── chat_service.py
+│   │   ├── lobby/
+│   │   │   ├── __init__.py
+│   │   │   └── lobby_service.py
+│   │   ├── player/
+│   │   │   ├── __init__.py
+│   │   │   └── player_service.py
+│   │   ├── practice/
+│   │   │   ├── __init__.py
+│   │   │   ├── models.py
+│   │   │   └── practice_service.py
+│   │   ├── race/
+│   │   │   ├── __init__.py
+│   │   │   ├── models.py
+│   │   │   ├── progress_service.py
+│   │   │   ├── race_engine.py
+│   │   │   └── scoring_engine.py
+│   │   ├── ranking/
+│   │   │   ├── __init__.py
+│   │   │   └── ranking_service.py
+│   │   ├── room/
+│   │   │   ├── __init__.py
+│   │   │   ├── models.py
+│   │   │   └── room_service.py
+│   │   └── __init__.py
+│   ├── infrastructure/
+│   │   ├── __init__.py
+│   │   ├── clock.py
+│   │   ├── file_storage.py
+│   │   ├── logging_config.py
+│   │   ├── metrics.py
+│   │   └── password_hasher.py
+│   ├── network/
+│   │   ├── __init__.py
+│   │   ├── connection.py
+│   │   ├── connection_manager.py
+│   │   ├── heartbeat.py
+│   │   ├── receive_worker.py
+│   │   ├── send_worker.py
+│   │   ├── tcp_server.py
+│   │   └── udp_discovery.py
+│   ├── persistence/
+│   │   ├── __init__.py
+│   │   ├── db_connection.py
+│   │   ├── db_writer.py
+│   │   └── jobs.py
+│   ├── repositories/
+│   │   ├── __init__.py
+│   │   ├── account_repository.py
+│   │   ├── contracts.py
+│   │   ├── practice_repository.py
+│   │   ├── race_repository.py
+│   │   ├── result_repository.py
+│   │   └── text_repository.py
+│   ├── __init__.py
+│   ├── __main__.py
+│   └── config.py
+├── tests/
+│   ├── helpers/
+│   │   ├── __init__.py
+│   │   └── socket_client.py
+│   ├── integration/
+│   │   ├── __init__.py
+│   │   ├── test_connection.py
+│   │   ├── test_disconnect.py
+│   │   ├── test_multiplayer.py
+│   │   └── test_persistence.py
+│   ├── unit/
+│   │   ├── __init__.py
+│   │   ├── test_auth.py
+│   │   ├── test_chat.py
+│   │   ├── test_database.py
+│   │   ├── test_progress.py
+│   │   ├── test_protocol.py
+│   │   ├── test_race.py
+│   │   ├── test_room.py
+│   │   └── test_scoring.py
+│   ├── __init__.py
+│   ├── fixtures/
+│   └── protocol_suite.py
+├── tools/
+│   ├── __init__.py
+│   ├── init_db.py
+│   └── seed_admin.py
+├── .gitignore
+├── .python-version
+├── README.md
+└── requirements.txt

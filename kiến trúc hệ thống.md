@@ -369,7 +369,20 @@ ltm15-viettype-race/
 │
 ├── data/                                         # Dữ liệu runtime cục bộ (data/texts/*.txt được tạo khi Admin thêm bài)
 ├── docker/                                       # Thư mục cấu hình container (postgres, pgadmin)
-├── docs/                                         # Thư mục lưu tài liệu dự án theo giai đoạn (01..10)
+├── docs/                                         # Tài liệu thiết kế & đặc tả dự án theo giai đoạn
+│   ├── 00_DOC_TRUOC.txt                          # Hướng dẫn tổng quan bộ tài liệu thiết kế
+│   ├── DANH_MUC_FILE.txt                         # Danh mục tài liệu thiết kế ban đầu
+│   ├── 00-original-brief/                        # Đề bài gốc môn Lập trình mạng (PDF)
+│   ├── 01-requirements/                          # Đặc tả yêu cầu SRS v1.0 (DOCX, PDF)
+│   ├── 02-use-cases/                             # Actors, Use Cases v1.0, Traceability Matrix & sơ đồ UML
+│   ├── 03-protocol/                              # Đặc tả giao thức VTRP Protocol Specification v1.0
+│   ├── 04-architecture/                          # Kiến trúc hệ thống v1.0 & sơ đồ Class/Component/Deployment
+│   ├── 05-database/                              # Thiết kế Database v1.0, ERD (.dbml/.png/.svg) & SQL tham chiếu
+│   ├── 06-workflows/                             # Thiết kế Workflow v1.0 & 25 sơ đồ WF-01..WF-25
+│   ├── 07-ui-ux/                                 # Đặc tả UI/UX v1.0, 21 mockup màn hình & HTML Prototype
+│   ├── 08-project-structure/                     # Thiết kế cấu trúc thư mục v1.0 & file catalog
+│   ├── 09-task-assignment/                       # Project Tracker & bảng theo dõi phân công ban đầu (.xlsx)
+│   └── 10-development/.gitkeep                   # Tài liệu giai đoạn triển khai bổ sung
 ├── assets/                                       # Tài nguyên đồ họa (branding, icons, vehicles)
 └── tools/                                        # Công cụ hỗ trợ cục bộ
 ```

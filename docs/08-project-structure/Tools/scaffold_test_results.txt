@@ -1,0 +1,6 @@
+PASS preview leaves checkout unchanged
+PASS apply creates directories/markers and preserves existing content
+PASS repeated apply is idempotent
+PASS no business module placeholders created
+PASS rejects wrong root
+PASS rejects file/directory conflict

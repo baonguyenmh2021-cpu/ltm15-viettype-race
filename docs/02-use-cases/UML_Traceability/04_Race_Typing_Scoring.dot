@@ -1,0 +1,26 @@
+digraph G {
+graph [rankdir=LR, bgcolor="white", pad=0.25, nodesep=0.35, ranksep=0.85, fontname="DejaVu Sans", fontsize=18, labelloc=t, label="Race, Typing & Scoring"];
+node [fontname="DejaVu Sans", fontsize=11, color="#343434", fontcolor="#141414", penwidth=1.1];
+edge [fontname="DejaVu Sans", fontsize=9, color="#555555", arrowsize=0.8];
+G [label="«actor»\nGuest" shape=box, style=rounded, margin="0.14,0.08"];
+P [label="«actor»\nPlayer" shape=box, style=rounded, margin="0.14,0.08"];
+H [label="«actor»\nRoom Host" shape=box, style=rounded, margin="0.14,0.08"];
+T [label="«actor»\nParticipant\n(trừu tượng)" shape=box, style=rounded, margin="0.14,0.08"];
+G -> T [arrowhead=empty];
+P -> T [arrowhead=empty];
+{rank=same; G; P;}
+subgraph cluster_sys {
+label="VietType Race — system boundary"; color="#555555"; style=rounded; margin=20;
+node [shape=ellipse, style=solid, margin="0.18,0.11"];
+C17 [label="UC-17\nTham gia thi đấu" ];
+C18 [label="UC-18\nHoàn thành cuộc đua" ];
+C19 [label="UC-19\nXem kết quả cuộc đua" ];
+C20 [label="UC-20\nYêu cầu chơi lại" ];
+S1 [label="Tính WPM và Accuracy" ];
+C18 -> S1 [style=dashed, arrowhead=vee, label="«include»"];
+}
+T -> C17 [dir=none];
+T -> C18 [dir=none];
+T -> C19 [dir=none];
+H -> C20 [dir=none];
+}

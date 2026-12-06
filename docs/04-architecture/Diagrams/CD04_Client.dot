@@ -1,0 +1,16 @@
+digraph G { graph [bgcolor="white", fontname="DejaVu Sans", fontsize=11, pad=.15, nodesep=.28, ranksep=.45, splines=polyline]; node [fontname="DejaVu Sans", fontsize=10, shape=record, color="#222222", margin=".10,.06"]; edge [fontname="DejaVu Sans", fontsize=9, color="#333333", arrowsize=.7];
+
+App [label="{TkApplication|root; event_pump\l|+ start(); close()\l}"];
+View [label="{Views|Login; Lobby; Room; Race\lHistory; Admin; Practice\l|+ render(snapshot)\l}"];
+Ctrl [label="{Controllers|+ on_action()\l+ on_event()\l}"];
+State [label="{ClientState|session; room; race\lpractice; online_users\l}"];
+Canvas [label="{CanvasRenderer|+ render_progress()\l}"];
+Typing [label="{TypingEngine|+ count_correct()\l+ on_input()\l}"];
+Net [label="{NetworkClient|incoming; outgoing\l|+ connect(); send(); close()\l}"];
+Rx [label="{ReceiveWorker|+ run(); handle_ping()\l}"];
+Tx [label="{SendWorker|+ run()\l}"];
+Codec [label="{Common Protocol|+ encode(); decode()\l}"];
+App -> Ctrl; App -> View; Ctrl -> State; Ctrl -> Net [label="enqueue"]; Net -> App [label="incoming queue",style=dashed,constraint=false]; View -> Canvas; Ctrl -> Typing; Net -> Rx; Net -> Tx; Rx -> Codec; Tx -> Codec;
+{rank=same; View; Ctrl}; {rank=same; Canvas; State; Typing};
+
+}

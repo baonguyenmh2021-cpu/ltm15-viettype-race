@@ -1,0 +1,12 @@
+﻿LTM15 — VIETTYPE RACE | TỔNG HỢP TÀI LIỆU 28/11/2026
+
+Bộ này gom các sản phẩm đã tạo đến bài 10. Các ZIP thành phần được giải nén sẵn; không lặp lại ZIP Word cũ. Giữ nguyên byte của tài liệu gốc, không cập nhật nội dung.
+
+MỞ PROTOTYPE: 08_UI_UX/Prototype/LTM15_UI_Prototype_v1.1_TypingFix.html (Chrome/Edge, offline). Bản v1.0 cũng được giữ để đối chiếu. v1.1 chưa nghiệm thu UniKey thật trên Windows. Ảnh mockup và TEST_REPORT thuộc bản thiết kế v1.0.
+EXCEL: 10_Task_Assignment/LTM15_Project_Tracker_v1.0.xlsx.
+PDF TUẦN 1: 04_Protocol/LTM15_Protocol_PhanCong_Tuan1.pdf (bản dự thảo cũ, cần cập nhật trước khi nộp).
+BÀI 01: Không có tài liệu riêng đã xuất; cấu trúc và môi trường đã được mô tả trong quá trình làm việc.
+BÀI 11 trở đi: Chưa triển khai. PostgreSQL còn chờ chấp thuận, mã nguồn bài tập cũ chưa đối chiếu, phân công là dự thảo. Không phải mã nguồn hoàn chỉnh của ứng dụng mạng.
+00_De_bai_goc: PDF đề bài do người dùng cung cấp, kèm để tra cứu.
+PDF_tham_khao: các bản PDF đã render từ Word, chỉ để đọc tham khảo.
+Không đóng gói ảnh chụp màn hình người dùng hoặc ảnh QA render từng trang.

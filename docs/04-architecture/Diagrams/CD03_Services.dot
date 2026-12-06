@@ -1,0 +1,20 @@
+digraph G { graph [bgcolor="white", fontname="DejaVu Sans", fontsize=11, pad=.15, nodesep=.28, ranksep=.45, splines=polyline]; node [fontname="DejaVu Sans", fontsize=10, shape=record, color="#222222", margin=".10,.06"]; edge [fontname="DejaVu Sans", fontsize=9, color="#333333", arrowsize=.7];
+
+rankdir=TB;
+C [label="{StateCoordinator|+ dispatch(event)\l+ apply_completion()\l}"];
+Race [label="{RaceEngine|+ start(); finish()\l+ timeout()\l}"];
+Practice [label="{PracticeService|+ start(); finish()\l+ cancel()\l}"];
+Score [label="{ScoringEngine|+ calculate(target, typed, ns)\l}"];
+Progress [label="{ProgressService|+ update(); snapshot()\l}"];
+Text [label="{TextService|+ select(); version()\l}"];
+Workers [label="{BackgroundWorkers|+ submit(job)\l}"];
+Writer [label="{DatabaseWriter|+ submit(job); run()\l}"];
+Repo [label="{Repository interfaces|+ read(); save()\l}"];
+DB [label="{SQLite adapter|parameterized SQL\l}"];
+C -> Race; C -> Practice; C -> Workers; C -> Writer;
+Race -> Score; Practice -> Score; Race -> Progress; Race -> Text [style=dashed]; Practice -> Text [style=dashed];
+Workers -> Repo; Writer -> Repo; Text -> Repo [style=dashed];
+DB -> Repo [style=dashed,arrowhead=empty,label="implements",constraint=false]; Repo -> DB [style=invis];
+{rank=same; Race; Practice; Workers; Writer};
+
+}

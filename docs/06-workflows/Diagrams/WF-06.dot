@@ -1,0 +1,22 @@
+digraph G {
+graph [rankdir=TB, bgcolor="white", pad=0.12, nodesep=0.22, ranksep=0.23, dpi=180, fontname="Liberation Sans", splines=polyline];
+node [fontname="Liberation Sans", fontsize=12, shape=box, style="rounded,filled", fillcolor="white", color="#555555", margin="0.12,0.06"];
+edge [fontname="Liberation Sans", fontsize=10, color="#555555", arrowsize=0.65];
+start [shape=circle, label="", width=0.14, height=0.14, fixedsize=true, fillcolor="#333333"];
+end [shape=doublecircle, label="", width=0.17, height=0.17, fixedsize=true, fillcolor="#333333"];
+n0 [label="[Client / User]\nLEAVE hoặc mất kết nối"];
+start -> n0;
+n1 [label="[Server / Coordinator]\nXóa membership đúng một lần"];
+n0 -> n1;
+n2 [label="[Server / Coordinator]\nNếu đang đua chưa xong, ghi DNF"];
+n1 -> n2;
+n3 [label="[Server / Coordinator]\nNếu COUNTDOWN còn dưới 2, hủy trận"];
+n2 -> n3;
+n4 [label="[Server / Coordinator]\nChuyển Host cho người vào sớm nhất còn\nlại"];
+n3 -> n4;
+n5 [label="[Server / Coordinator]\nPhòng trống thì đóng; nếu còn người cập\nnhật snapshot"];
+n4 -> n5;
+n6 [label="[Client / User]\nVề Lobby nếu còn kết nối"];
+n5 -> n6;
+n6 -> end;
+}

@@ -1,0 +1,22 @@
+test_accuracy_boundary (__main__.DatabaseTest.test_accuracy_boundary) ... ok
+test_bad_dnf (__main__.DatabaseTest.test_bad_dnf) ... ok
+test_bad_duration (__main__.DatabaseTest.test_bad_duration) ... ok
+test_best_and_tie_accuracy (__main__.DatabaseTest.test_best_and_tie_accuracy) ... ok
+test_duplicate_rank (__main__.DatabaseTest.test_duplicate_rank) ... ok
+test_duplicate_result (__main__.DatabaseTest.test_duplicate_result) ... ok
+test_exact_order (__main__.DatabaseTest.test_exact_order) ... ok
+test_fk (__main__.DatabaseTest.test_fk) ... ok
+test_history_dnf (__main__.DatabaseTest.test_history_dnf) ... ok
+test_personal_record (__main__.DatabaseTest.test_personal_record) ... ok
+test_rank_gap (__main__.DatabaseTest.test_rank_gap) ... ok
+test_rank_null (__main__.DatabaseTest.test_rank_null) ... ok
+test_restrict (__main__.DatabaseTest.test_restrict) ... ok
+test_rollback (__main__.DatabaseTest.test_rollback) ... ok
+test_solo_excluded (__main__.DatabaseTest.test_solo_excluded) ... ok
+test_two_dnf (__main__.DatabaseTest.test_two_dnf) ... ok
+test_week_boundary (__main__.DatabaseTest.test_week_boundary) ... ok
+
+----------------------------------------------------------------------
+Ran 17 tests in 0.021s
+
+OK

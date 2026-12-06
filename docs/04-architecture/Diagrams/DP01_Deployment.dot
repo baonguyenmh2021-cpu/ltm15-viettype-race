@@ -1,0 +1,10 @@
+digraph G { graph [bgcolor="white", fontname="DejaVu Sans", fontsize=11, pad=.15, nodesep=.28, ranksep=.45, splines=polyline]; node [fontname="DejaVu Sans", fontsize=10, shape=record, color="#222222", margin=".10,.06"]; edge [fontname="DejaVu Sans", fontsize=9, color="#333333", arrowsize=.7];
+
+node [shape=box,style=rounded]; rankdir=TB;
+subgraph cluster_a {label="Machine A — server host (example 192.168.1.10)"; S [label="Python >= 3.12\nVietType server\n0.0.0.0:9000 + group ID (TCP)\n8000 + group ID (UDP)"]; DB [shape=cylinder,label="SQLite local file"]; Files [shape=folder,label="UTF-8 text files / logs"]; S -> DB; S -> Files;}
+LAN [label="Trusted LAN / Ethernet or Wi-Fi\nUDP broadcast discovery; TCP unicast"];
+subgraph cluster_b {label="Machine B"; B [label="Tkinter client 1\nPython >= 3.12"]; B2 [label="Tkinter client 2\n(separate process)"];}
+subgraph cluster_c {label="Machine C (optional)"; C [label="Tkinter client 3"];}
+B -> LAN [dir=both]; B2 -> LAN [dir=both]; C -> LAN [dir=both]; LAN -> S [dir=both,label="VTRP"];
+
+}

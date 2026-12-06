@@ -1,0 +1,30 @@
+digraph G {
+graph [rankdir=TB, bgcolor="white", pad=0.12, nodesep=0.22, ranksep=0.23, dpi=180, fontname="Liberation Sans", splines=polyline];
+node [fontname="Liberation Sans", fontsize=12, shape=box, style="rounded,filled", fillcolor="white", color="#555555", margin="0.12,0.06"];
+edge [fontname="Liberation Sans", fontsize=10, color="#555555", arrowsize=0.65];
+start [shape=circle, label="", width=0.14, height=0.14, fixedsize=true, fillcolor="#333333"];
+end [shape=doublecircle, label="", width=0.17, height=0.17, fixedsize=true, fillcolor="#333333"];
+n0 [label="[Server / Coordinator]\nPhát RESULT"];
+start -> n0;
+n1 [label="[Server / Coordinator]\nCó Player Result"];
+n0 -> n1;
+d1 [shape=diamond, style=filled, fillcolor="#f1f1f1", label="Có?", margin="0.05,0.02"];
+x1 [label="Không lưu trận toàn Guest\n(đề xuất)", style="rounded,dashed,filled", fillcolor="#f7f7f7", fontsize=10];
+n1 -> d1;
+d1 -> x1 [label="Không", constraint=false];
+{rank=same; d1; x1;}
+n2 [label="[Server / Coordinator]\nTạo job bất biến"];
+d1 -> n2 [label="Có"];
+n3 [label="[Worker / Storage]\nTransaction Race + Player Results"];
+n2 -> n3;
+d3 [shape=diamond, style=filled, fillcolor="#f1f1f1", label="Commit xác nhận?", margin="0.05,0.02"];
+x3 [label="Rollback, xác minh và retry\ngiới hạn", style="rounded,dashed,filled", fillcolor="#f7f7f7", fontsize=10];
+n3 -> d3;
+d3 -> x3 [label="Không", constraint=false];
+{rank=same; d3; x3;}
+n4 [label="[Server / Coordinator]\nSAVE_STATUS SAVED"];
+d3 -> n4 [label="Có"];
+n5 [label="[Client / User]\nCho phép tra cứu dữ liệu đã commit"];
+n4 -> n5;
+n5 -> end;
+}

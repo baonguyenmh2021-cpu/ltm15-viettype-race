@@ -1,0 +1,179 @@
+﻿Path,Owner (proposed),Scope,Responsibility
+client/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/__main__.py,Nguyên,Core,CLI và selftest
+client/app.py,Nguyên,Core,Tk root và điều phối event
+client/config.py,Nguyên,Core,Cấu hình Client
+client/features/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/features/admin/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/features/admin/accounts_view.py,Trang,P2,UI-17
+client/features/admin/admin_controller.py,Trang,Core,Admin commands
+client/features/admin/dashboard_view.py,Trang,Core,UI-15
+client/features/admin/network_stats_view.py,Trang,Core,Network metrics
+client/features/admin/text_editor_dialog.py,Trang,Core,Version editor
+client/features/admin/text_repository_view.py,Trang,Core,UI-16
+client/features/auth/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/features/auth/auth_controller.py,Nguyên,Core,Auth
+client/features/auth/login_view.py,Nguyên,Core,UI-02
+client/features/auth/register_view.py,Nguyên,Core,UI-03
+client/features/chat/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/features/chat/chat_controller.py,Nguyên,Core,Room/private chat
+client/features/chat/chat_panel.py,Nguyên,Core,UI-09
+client/features/connection/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/features/connection/connection_controller.py,Nguyên,Core,Discovery/connect
+client/features/connection/connection_view.py,Nguyên,Core,UI-01
+client/features/lobby/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/features/lobby/lobby_controller.py,Hằng,Core,Room list
+client/features/lobby/lobby_view.py,Hằng,Core,UI-04
+client/features/practice/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/features/practice/practice_controller.py,Huyền,P1,Practice
+client/features/practice/practice_result_view.py,Huyền,P1,Solo result
+client/features/practice/practice_view.py,Huyền,P1,UI-14
+client/features/profile/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/features/profile/profile_controller.py,Nguyên,Core,Hồ sơ
+client/features/profile/profile_view.py,Nguyên,Core,UI-10
+client/features/race/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/features/race/ime_handler.py,Huyền,Core,"Ổn định input, không sửa caret"
+client/features/race/race_canvas.py,My,Core,Canvas cập nhật tọa độ
+client/features/race/race_controller.py,My,Core,"GO, snapshot, FINISH, RESULT"
+client/features/race/race_view.py,My,Core,UI-07
+client/features/race/result_view.py,My,Core,UI-08
+client/features/race/typing_engine.py,Huyền,Core,Đánh giá NFC
+client/features/race/typing_widget.py,Huyền,Core,Text tags và input
+client/features/ranking/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/features/ranking/history_view.py,Trang,Core,UI-11
+client/features/ranking/leaderboard_view.py,Trang,Core,UI-13
+client/features/ranking/ranking_controller.py,Trang,Core,Truy vấn
+client/features/ranking/records_view.py,Trang,Core,UI-12
+client/features/room/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/features/room/create_room_dialog.py,Hằng,Core,UI-05
+client/features/room/join_room_dialog.py,Hằng,Core,Private join
+client/features/room/room_controller.py,Hằng,Core,Room commands
+client/features/room/waiting_room_view.py,Hằng,Core,UI-06
+client/network/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/network/network_client.py,Nguyên,Core,Lifecycle TCP
+client/network/progress_limiter.py,My,Core,Gom và giới hạn 5/s
+client/network/receive_worker.py,Nguyên,Core,RX và PONG
+client/network/request_tracker.py,Nguyên,Core,"Req ID, timeout, generation"
+client/network/send_worker.py,Nguyên,Core,TX
+client/network/udp_discovery.py,Nguyên,Core,Discovery
+client/state/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/state/client_state.py,Nguyên,Core,"State bản sao, main thread sở hữu"
+client/ui/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/ui/app_shell.py,Nguyên,Core,"Header, sidebar, status"
+client/ui/components/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+client/ui/components/controls.py,Nguyên,Core,Button/Input
+client/ui/components/data_table.py,Trang,Core,Treeview và phân trang
+client/ui/components/dialogs.py,Nguyên,Core,Xác nhận
+client/ui/components/feedback.py,Nguyên,Core,"Loading, lỗi, empty"
+client/ui/components/metric_card.py,Trang,Core,KPI dùng chung
+client/ui/navigator.py,Nguyên,Core,"Điều hướng, hủy callback"
+client/ui/theme.py,Nguyên,Core,Design tokens và ttk.Style
+common/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+common/commands.py,Nguyên,Core,Danh mục command/event
+common/constants.py,Nguyên,Core,Hằng số giao thức
+common/enums.py,Nguyên,Core,Role và FSM
+common/error_codes.py,Nguyên,Core,Mã lỗi sau đối chiếu bài tập cũ
+common/models.py,Nguyên,Core,DTO trao đổi
+common/protocol.py,Nguyên,Core,"Framing UTF-8, codec VTRP, giữ tương thích bài tập 7"
+common/text_utils.py,Huyền,Core,NFC và so sánh ký tự
+common/validators.py,Nguyên,Core,Schema và validation
+database/postgresql/01_schema_postgresql.sql,Trang,SQL,"Script đã soạn ở bài 06, copy sau khi chọn DB"
+database/postgresql/02_solo_optional_postgresql.sql,Trang,P2,"Script đã soạn ở bài 06, copy sau khi chọn DB"
+database/postgresql/03_weekly_leaderboard_postgresql.sql,Trang,SQL,"Script đã soạn ở bài 06, copy sau khi chọn DB"
+database/postgresql/04_personal_record_postgresql.sql,Trang,SQL,"Script đã soạn ở bài 06, copy sau khi chọn DB"
+database/postgresql/05_history_postgresql.sql,Trang,SQL,"Script đã soạn ở bài 06, copy sau khi chọn DB"
+database/sqlite/01_schema_sqlite.sql,Trang,SQL,"Script đã soạn ở bài 06, copy sau khi chọn DB"
+database/sqlite/02_solo_optional_sqlite.sql,Trang,P2,"Script đã soạn ở bài 06, copy sau khi chọn DB"
+database/sqlite/03_weekly_leaderboard_sqlite.sql,Trang,SQL,"Script đã soạn ở bài 06, copy sau khi chọn DB"
+database/sqlite/04_personal_record_sqlite.sql,Trang,SQL,"Script đã soạn ở bài 06, copy sau khi chọn DB"
+database/sqlite/05_history_sqlite.sql,Trang,SQL,"Script đã soạn ở bài 06, copy sau khi chọn DB"
+experiments/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+experiments/go_skew.py,My,Core,EXP-02 nhiều máy
+experiments/helpers.py,My,Core,CSV và thông tin môi trường
+experiments/progress_traffic.py,My,Core,EXP-01 8 client
+server/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/__main__.py,Nguyên,Core,CLI server
+server/application/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/application/authorization.py,Nguyên,Core,Kiểm tra quyền
+server/application/command_dispatcher.py,Nguyên,Core,Định tuyến
+server/application/coordinator.py,Nguyên,Core,Single writer state
+server/application/event_admission.py,Nguyên,Core,"Timestamp, sequence, FIFO"
+server/application/event_publisher.py,Nguyên,Core,Outbox đúng thứ tự
+server/application/events.py,Nguyên,Core,Event bất biến
+server/application/lifecycle.py,Nguyên,Core,Khởi động và shutdown
+server/application/scheduler.py,Hằng,Core,"Timer monotonic và generation, phối hợp Nguyên"
+server/application/worker_pool.py,Nguyên,Core,Tác vụ I/O nền
+server/business/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/business/admin/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/business/admin/statistics_service.py,Trang,Core,Thống kê
+server/business/admin/text_service.py,Trang,Core,Văn bản và phiên bản
+server/business/auth/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/business/auth/auth_service.py,Nguyên,Core,"Register, login, guest"
+server/business/auth/models.py,Nguyên,Core,Account và Session
+server/business/auth/session_service.py,Nguyên,Core,Session và logout
+server/business/chat/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/business/chat/chat_service.py,Nguyên,Core,Chat room/private và thông báo
+server/business/lobby/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/business/lobby/lobby_service.py,Hằng,Core,Danh sách phòng và bộ lọc
+server/business/player/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/business/player/player_service.py,Nguyên,Core,Hồ sơ và online list
+server/business/practice/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/business/practice/models.py,Huyền,P1,PracticeSession
+server/business/practice/practice_service.py,Huyền,P1,Solo lifecycle
+server/business/race/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/business/race/models.py,Hằng,Core,Race và RaceParticipant
+server/business/race/progress_service.py,My,Core,Tiến độ và snapshot
+server/business/race/race_engine.py,Hằng,Core,"Lifecycle, FINISH, DNF, Rank"
+server/business/race/scoring_engine.py,Huyền,Core,Tính điểm thuần
+server/business/ranking/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/business/ranking/ranking_service.py,Trang,Core,"History, records, leaderboard"
+server/business/room/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/business/room/models.py,Hằng,Core,Room và RoomMember
+server/business/room/room_service.py,Hằng,Core,"Create, join, leave, ready, replay"
+server/config.py,Nguyên,Core,argparse và cấu hình
+server/infrastructure/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/infrastructure/clock.py,Nguyên,Core,Monotonic và UTC
+server/infrastructure/file_storage.py,Trang,Core,Tệp UTF-8 bất biến và SHA-256
+server/infrastructure/logging_config.py,Nguyên,Core,Log timestamp/thread
+server/infrastructure/metrics.py,My,Core,"Metrics mạng, phối hợp Nguyên"
+server/infrastructure/password_hasher.py,Nguyên,Core,PBKDF2
+server/network/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/network/connection.py,Nguyên,Core,Socket và queue
+server/network/connection_manager.py,Nguyên,Core,"Registry, cleanup"
+server/network/heartbeat.py,Nguyên,Core,PING PONG và RTT
+server/network/receive_worker.py,Nguyên,Core,RX framing và admission
+server/network/send_worker.py,Nguyên,Core,TX duy nhất
+server/network/tcp_server.py,Nguyên,Core,Listen/accept
+server/network/udp_discovery.py,Nguyên,Core,DISCOVER HERE và loss
+server/persistence/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/persistence/db_connection.py,Trang,Core,Connection theo thread
+server/persistence/db_writer.py,Trang,Core,Transaction và retry
+server/persistence/jobs.py,Trang,Core,Persistence job bất biến
+server/repositories/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+server/repositories/account_repository.py,Trang,Core,Tài khoản
+server/repositories/contracts.py,Trang,Core,Interface lưu trữ
+server/repositories/practice_repository.py,Trang,P2,Solo history
+server/repositories/race_repository.py,Trang,Core,Race
+server/repositories/result_repository.py,Trang,Core,Kết quả và ranking
+server/repositories/text_repository.py,Trang,Core,Metadata văn bản
+tests/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+tests/helpers/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+tests/helpers/socket_client.py,Nguyên,Core,"Test client dùng common protocol, timeout"
+tests/integration/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+tests/integration/test_connection.py,Nguyên,Core,TCP/UDP và auth
+tests/integration/test_disconnect.py,Nguyên,Core,"Cleanup, heartbeat, slow reader"
+tests/integration/test_multiplayer.py,Hằng,Core,Nhiều client và FINISH
+tests/integration/test_persistence.py,Trang,Core,Race và kết quả atomic
+tests/protocol_suite.py,Nguyên,Core,Runner --host --port
+tests/unit/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+tests/unit/test_auth.py,Nguyên,Core,Session và role
+tests/unit/test_chat.py,Nguyên,Core,Room/private
+tests/unit/test_database.py,Trang,Core,"Schema, ranking, rollback"
+tests/unit/test_progress.py,My,Core,Rate limit và snapshot
+tests/unit/test_protocol.py,Nguyên,Core,Framing và validation
+tests/unit/test_race.py,Hằng,Core,"FINISH, DNF, deadline"
+tests/unit/test_room.py,Hằng,Core,Room và ready
+tests/unit/test_scoring.py,Huyền,Core,NFC/NFD và WPM
+tools/__init__.py,Chủ package,Package,Package marker; không có logic mặc định
+tools/init_db.py,Trang,Core,Khởi tạo schema và văn bản seed
+tools/seed_admin.py,Trang,Core,"Tạo Admin cục bộ, phối hợp Nguyên"

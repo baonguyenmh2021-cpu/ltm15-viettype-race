@@ -1,0 +1,10 @@
+digraph G { graph [bgcolor="white", fontname="DejaVu Sans", fontsize=11, pad=.15, nodesep=.28, ranksep=.45, splines=polyline]; node [fontname="DejaVu Sans", fontsize=10, shape=record, color="#222222", margin=".10,.06"]; edge [fontname="DejaVu Sans", fontsize=9, color="#333333", arrowsize=.7];
+
+node [shape=box,style=rounded]; rankdir=TB;
+subgraph cluster_client {label="Client process"; UI [label="Tkinter UI / Controllers"]; CN [label="Network client + queues"]; UI -> CN [dir=both];}
+subgraph cluster_common {label="Shared Python package (not a service)"; Common [label="common.protocol / enums / validators / text_utils"];}
+subgraph cluster_server {label="Server process"; Net [label="TCP listener / UDP discovery"]; Coord [label="Event admission / State coordinator"]; Modules [label="Auth • Lobby • Room • Race • Typing\nSync • Scoring • Chat • Ranking • Admin • Solo"]; IO [label="I/O workers + Database writer"]; Ports [label="Repository / File storage adapters"]; Net -> Coord [dir=both]; Coord -> Modules [dir=both]; Coord -> IO [dir=both]; IO -> Ports;}
+DB [shape=cylinder,label="SQLite DB\n(PostgreSQL only if approved)"]; Files [shape=folder,label="UTF-8 text versions"];
+CN -> Net [dir=both,label="TCP VTRP / UDP discovery"]; CN -> Common [style=dashed]; Net -> Common [style=dashed]; Modules -> Common [style=dashed]; Ports -> DB; Ports -> Files;
+
+}

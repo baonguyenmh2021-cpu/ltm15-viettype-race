@@ -1,0 +1,13 @@
+PASS Login Player
+PASS Timer chưa chạy khi một người
+PASS Khóa nhập trước GO
+PASS Mở nhập sau GO
+PASS FINISH bị khóa khi chưa đủ độ dài
+PASS FINISH thủ công sau đủ độ dài
+PASS COMPLETED và đối thủ DNF
+PASS Trạng thái lưu SAVED
+PASS Solo hoàn thành
+PASS Login Admin
+PASS Tạo phiên bản metadata
+PASS Guest không có menu hồ sơ
+PASS Không có page error

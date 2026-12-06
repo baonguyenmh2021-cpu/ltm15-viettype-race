@@ -1,0 +1,60 @@
+{
+  "status": "confirmed DEC-131–160",
+  "theme": "light",
+  "colors": {
+    "primary": "#2563EB",
+    "primary_hover": "#1D4ED8",
+    "primary_light": "#DBEAFE",
+    "background": "#F5F7FA",
+    "surface": "#FFFFFF",
+    "border": "#DCE3EC",
+    "text": "#172033",
+    "muted": "#64748B",
+    "disabled": "#CBD5E1",
+    "success": "#15803D",
+    "error": "#DC2626",
+    "warning": "#B45309"
+  },
+  "font": {
+    "family": "Segoe UI",
+    "body_pt": [
+      11,
+      12
+    ],
+    "heading_pt": [
+      18,
+      22,
+      28
+    ],
+    "typing_pt": [
+      18,
+      22
+    ]
+  },
+  "spacing_px": [
+    4,
+    8,
+    12,
+    16,
+    24,
+    32,
+    48
+  ],
+  "window": {
+    "default": [
+      1280,
+      800
+    ],
+    "minimum": [
+      960,
+      640
+    ]
+  },
+  "layout_px": {
+    "header": 64,
+    "player_sidebar": 200,
+    "admin_sidebar": 220,
+    "statusbar": 28
+  },
+  "finish": "manual button; exact NFC length; IME stable"
+}
