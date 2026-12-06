@@ -54,6 +54,13 @@ class SessionRegistry:
         self._assert_owner()
         return self._connections[connection_id].display_name
 
+    def update_display_name(self, connection_id: str, display_name: str) -> None:
+        """Update the cached display name for an active connection."""
+        self._assert_owner()
+        entry = self._connections.get(connection_id)
+        if entry is not None and entry.authorization.connection_state is ConnectionState.AUTHENTICATED:
+            self._connections[connection_id] = replace(entry, display_name=display_name)
+
     def account_id_for_session(self, session_id: str) -> int | None:
         self._assert_owner()
         connection_id = self._by_session.get(session_id)

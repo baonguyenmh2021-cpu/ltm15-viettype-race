@@ -10,7 +10,7 @@ from uuid import NAMESPACE_DNS, uuid5
 from common.enums import Difficulty, ParticipantState
 from server.business.race.models import TextPassage
 from server.business.race.text_provider import default_passages
-from server.persistence.jobs import RacePersistenceJob
+from server.persistence.jobs import PracticePersistenceJob, RacePersistenceJob
 
 
 _VIETNAM_TZ = timezone(timedelta(hours=7))
@@ -88,6 +88,23 @@ CREATE TABLE IF NOT EXISTS race_results (
 );
 CREATE INDEX IF NOT EXISTS idx_results_account_time ON race_results(account_id, finished_at);
 CREATE INDEX IF NOT EXISTS idx_results_week ON race_results(finished_at, account_id);
+"""
+
+_SOLO_RESULTS_DDL = """
+CREATE TABLE IF NOT EXISTS solo_results (
+    practice_id uuid PRIMARY KEY NOT NULL,
+    account_id bigint NOT NULL,
+    text_version_id uuid NOT NULL,
+    correct_chars integer NOT NULL,
+    duration_ns bigint NOT NULL,
+    started_at timestamptz NOT NULL,
+    finished_at timestamptz NOT NULL,
+    CHECK (correct_chars BETWEEN 0 AND 500),
+    CHECK (duration_ns BETWEEN 1 AND 180000000000),
+    FOREIGN KEY (account_id) REFERENCES accounts(account_id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+    FOREIGN KEY (text_version_id) REFERENCES typing_text_versions(text_version_id) ON DELETE RESTRICT ON UPDATE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_solo_account_time ON solo_results(account_id, finished_at);
 """
 
 _SCORE_VIEW_DDL = """
@@ -173,6 +190,8 @@ class RaceRepository:
                 connection.execute(_TEXTS_DDL)
             if connection.execute("SELECT to_regclass('races')").fetchone()[0] is None:
                 connection.execute(_RACES_DDL)
+            if connection.execute("SELECT to_regclass('solo_results')").fetchone()[0] is None:
+                connection.execute(_SOLO_RESULTS_DDL)
             connection.execute(_SCORE_VIEW_DDL)
             self._seed_default_texts(connection)
 
@@ -544,4 +563,78 @@ class RaceRepository:
             "duration_ms": max(1, round(int(row[14]) / 1_000_000)) if row[14] is not None else None,
             "finished_at": _iso_utc(row[15]),
             "dnf_reason": row[16],
+        }
+
+    def save_solo_result(self, job: PracticePersistenceJob) -> None:
+        """Persist one completed Player solo practice result idempotently."""
+        with self._connection() as connection:
+            connection.execute(
+                """INSERT INTO solo_results (
+                       practice_id, account_id, text_version_id, correct_chars,
+                       duration_ns, started_at, finished_at
+                   ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT (practice_id) DO NOTHING""",
+                (
+                    job.practice_id,
+                    job.account_id,
+                    job.text_version_id,
+                    job.correct_chars,
+                    job.duration_ns,
+                    job.started_at,
+                    job.finished_at,
+                ),
+            )
+
+    def get_practice_history(
+        self, *, account_id: int, page: int, page_size: int,
+    ) -> dict[str, object]:
+        """Return paginated solo practice history for an authenticated Player."""
+        offset = (page - 1) * page_size
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT sr.practice_id::text, tv.title, tv.difficulty, tv.char_count,
+                       sr.correct_chars, sr.duration_ns, sr.started_at, sr.finished_at,
+                       COUNT(*) OVER () AS total
+                FROM solo_results sr
+                JOIN typing_text_versions tv ON tv.text_version_id = sr.text_version_id
+                WHERE sr.account_id = %s
+                ORDER BY sr.finished_at DESC, sr.practice_id DESC
+                LIMIT %s OFFSET %s
+                """,
+                (account_id, page_size, offset),
+            ).fetchall()
+            if rows:
+                total = int(rows[0][8])
+            else:
+                total = int(
+                    connection.execute(
+                        "SELECT COUNT(*) FROM solo_results WHERE account_id = %s",
+                        (account_id,),
+                    ).fetchone()[0]
+                )
+        entries = []
+        for row in rows:
+            total_chars = int(row[3])
+            correct_chars = int(row[4])
+            duration_ns = int(row[5])
+            wpm = round((12_000_000_000.0 * correct_chars) / duration_ns, 2)
+            accuracy = round((100.0 * correct_chars) / total_chars, 2)
+            entries.append({
+                "practice_id": row[0],
+                "title": row[1],
+                "difficulty": row[2],
+                "total_chars": total_chars,
+                "correct_chars": correct_chars,
+                "wpm": wpm,
+                "accuracy": accuracy,
+                "duration_ms": max(1, round(duration_ns / 1_000_000)),
+                "started_at": _iso_utc(row[6]),
+                "finished_at": _iso_utc(row[7]),
+            })
+        return {
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "entries": entries,
         }

@@ -9,7 +9,7 @@ from collections.abc import Callable
 from common.error_codes import ErrorCode
 from server.application.event_admission import EventAdmission
 from server.application.events import CompletionPayload, EventDraft, EventType
-from server.persistence.jobs import RacePersistenceJob
+from server.persistence.jobs import PracticePersistenceJob, RacePersistenceJob
 from server.repositories.race_repository import RaceConstraintViolation, RaceStoreUnavailable
 
 
@@ -24,14 +24,14 @@ class DbWriter:
     def __init__(
         self,
         admission: EventAdmission,
-        save_fn: Callable[[RacePersistenceJob], None],
+        save_fn: Callable[[RacePersistenceJob | PracticePersistenceJob], None],
         *,
         capacity: int = DEFAULT_PERSISTENCE_CAPACITY,
         max_retries: int = MAX_PERSISTENCE_RETRIES,
     ) -> None:
         self._admission = admission
         self._save_fn = save_fn
-        self._queue: queue.Queue[RacePersistenceJob | None] = queue.Queue(maxsize=capacity)
+        self._queue: queue.Queue[RacePersistenceJob | PracticePersistenceJob | None] = queue.Queue(maxsize=capacity)
         self._max_retries = max_retries
         self._stop_requested = False
         self._thread: threading.Thread | None = None
@@ -43,14 +43,15 @@ class DbWriter:
         self._thread = threading.Thread(target=self._run, name="db-writer", daemon=False)
         self._thread.start()
 
-    def submit(self, job: RacePersistenceJob) -> bool:
+    def submit(self, job: RacePersistenceJob | PracticePersistenceJob) -> bool:
         if self._stop_requested:
             return False
         try:
             self._queue.put_nowait(job)
             return True
         except queue.Full:
-            LOGGER.error("Persistence queue full; race=%s could not be queued", job.race_id)
+            target_id = job.race_id if isinstance(job, RacePersistenceJob) else job.practice_id
+            LOGGER.error("Persistence queue full; item=%s could not be queued", target_id)
             return False
 
     def stop(self) -> None:
@@ -75,6 +76,7 @@ class DbWriter:
                 return
             succeeded = False
             error_code: ErrorCode | None = None
+            target_id = job.race_id if isinstance(job, RacePersistenceJob) else job.practice_id
             for attempt in range(self._max_retries + 1):
                 try:
                     self._save_fn(job)
@@ -82,27 +84,33 @@ class DbWriter:
                     error_code = None
                     break
                 except RaceConstraintViolation:
-                    LOGGER.error("Persistence constraint violation for race=%s", job.race_id)
+                    LOGGER.error("Persistence constraint violation for item=%s", target_id)
                     error_code = ErrorCode.PERSISTENCE_FAILED
                     break
                 except RaceStoreUnavailable:
                     LOGGER.warning(
-                        "Persistence unavailable for race=%s (attempt %d/%d)",
-                        job.race_id, attempt + 1, self._max_retries + 1,
+                        "Persistence unavailable for item=%s (attempt %d/%d)",
+                        target_id, attempt + 1, self._max_retries + 1,
                     )
                     error_code = ErrorCode.DATABASE_UNAVAILABLE
                     if attempt < self._max_retries:
                         time.sleep(0.05 * (attempt + 1))
                 except Exception:
-                    LOGGER.exception("Unexpected persistence error for race=%s", job.race_id)
+                    LOGGER.exception("Unexpected persistence error for item=%s", target_id)
                     error_code = ErrorCode.PERSISTENCE_FAILED
                     break
 
+            if isinstance(job, RacePersistenceJob):
+                operation = "SAVE_RACE"
+                data = {"race_id": job.race_id} if succeeded else {}
+            else:
+                operation = "SAVE_PRACTICE"
+                data = {"practice_id": job.practice_id} if succeeded else {}
             payload = CompletionPayload(
                 job_id=job.job_id,
-                operation="SAVE_RACE",
+                operation=operation,
                 succeeded=succeeded,
-                data={"race_id": job.race_id} if succeeded else {},
+                data=data,
                 error_code=error_code,
             )
             self._admission.admit(

@@ -29,14 +29,17 @@ class SidebarNav(tk.Frame):
         self._on_logout = on_logout
         self._on_disconnect = on_disconnect
         self._busy = False
+        self._nav_locked = False
         self._active = "lobby"
+        self._role_label = "Tài khoản" if role is Role.PLAYER else "Khách (Guest)"
+        self._user_var = tk.StringVar(self, value=f"{display_name} · {self._role_label}")
         self._nav_buttons: dict[str, tk.Button] = {}
         self._footer_buttons: list[tk.Button] = []
 
-        self._build(display_name, role)
+        self._build(role)
         self.set_active("lobby")
 
-    def _build(self, display_name: str, role: Role) -> None:
+    def _build(self, role: Role) -> None:
         container = tk.Frame(self, bg=SURFACE)
         container.pack(side="left", fill="both", expand=True, padx=12, pady=18)
 
@@ -44,14 +47,14 @@ class SidebarNav(tk.Frame):
             container, text="NGƯỜI CHƠI", bg=SURFACE, fg=MUTED,
             font=(self._family, 9, "bold"), anchor="w", padx=10,
         ).pack(fill="x", pady=(0, 4))
-        role_label = "Tài khoản" if role is Role.PLAYER else "Khách (Guest)"
         tk.Label(
-            container, text=f"{display_name} · {role_label}", bg=SURFACE, fg=TEXT,
+            container, textvariable=self._user_var, bg=SURFACE, fg=TEXT,
             font=(self._family, 9), anchor="w", padx=10,
         ).pack(fill="x", pady=(0, 12))
 
         items = [
             ("lobby", "Sảnh chờ", True),
+            ("practice", "Luyện tập", True),
             ("leaderboard", "Bảng xếp hạng", True),
             ("profile", "Hồ sơ", role is Role.PLAYER),
             ("history", "Lịch sử", role is Role.PLAYER),
@@ -100,6 +103,9 @@ class SidebarNav(tk.Frame):
         # Right border hairline
         tk.Frame(self, bg=BORDER, width=1).pack(side="right", fill="y")
 
+    def set_display_name(self, display_name: str) -> None:
+        self._user_var.set(f"{display_name} · {self._role_label}")
+
     def set_active(self, key: str) -> None:
         self._active = key
         for name, button in self._nav_buttons.items():
@@ -118,12 +124,22 @@ class SidebarNav(tk.Frame):
 
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
-        state = "disabled" if busy else "normal"
-        for button in (*self._nav_buttons.values(), *self._footer_buttons):
-            button.configure(state=state)
+        self._sync_states()
+
+    def set_navigation_locked(self, locked: bool) -> None:
+        self._nav_locked = locked
+        self._sync_states()
+
+    def _sync_states(self) -> None:
+        nav_state = "disabled" if (self._busy or self._nav_locked) else "normal"
+        footer_state = "disabled" if self._busy else "normal"
+        for button in self._nav_buttons.values():
+            button.configure(state=nav_state)
+        for button in self._footer_buttons:
+            button.configure(state=footer_state)
 
     def _navigate(self, key: str) -> None:
-        if not self._busy:
+        if not self._busy and not self._nav_locked:
             self._on_navigate(key)
 
     def _logout(self) -> None:

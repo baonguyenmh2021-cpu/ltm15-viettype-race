@@ -19,10 +19,16 @@ _RANKING_ERRORS = {
     ErrorCode.FORBIDDEN: "Chỉ tài khoản Player mới sử dụng được chức năng này.",
     ErrorCode.FEATURE_DISABLED: "Máy chủ chưa bật lưu trữ dữ liệu cho chức năng này.",
     ErrorCode.DATABASE_UNAVAILABLE: "Cơ sở dữ liệu hiện không khả dụng.",
+    ErrorCode.PERSISTENCE_FAILED: "Máy chủ chưa lưu được thay đổi.",
     ErrorCode.RESULT_NOT_FOUND: "Không tìm thấy chi tiết trận đấu.",
     ErrorCode.ACCOUNT_NOT_FOUND: "Không tìm thấy thông tin tài khoản.",
     ErrorCode.INVALID_DATE_RANGE: "Khoảng thời gian yêu cầu không hợp lệ.",
     ErrorCode.INVALID_PAGINATION: "Số trang yêu cầu không hợp lệ.",
+    ErrorCode.INVALID_ARGUMENT: "Thông tin nhập vào chưa hợp lệ.",
+    ErrorCode.INVALID_STATE: "Không thể cập nhật hồ sơ khi đang ở trong phòng.",
+    ErrorCode.INVALID_CREDENTIALS: "Mật khẩu hiện tại không đúng.",
+    ErrorCode.INVALID_PASSWORD: "Mật khẩu mới không hợp lệ hoặc trùng mật khẩu hiện tại.",
+    ErrorCode.ACCOUNT_LOCKED: "Tài khoản đang bị khóa.",
 }
 
 
@@ -235,11 +241,23 @@ class RankingController:
 
     def get_profile(self) -> PlayerProfile:
         data = self._request(ClientCommand.GET_PROFILE, {})
-        return PlayerProfile(
-            player_id=data["player_id"],
-            username=data["username"],
-            display_name=data["display_name"],
-            role=Role(data["role"]),
+        return _parse_profile(data)
+
+    def update_profile(self, display_name: str) -> PlayerProfile:
+        cleaned = display_name.strip()
+        if not cleaned or len(cleaned) > 50:
+            raise RankingError("Tên hiển thị phải từ 1 đến 50 ký tự.")
+        data = self._request(ClientCommand.UPDATE_PROFILE, {"display_name": cleaned})
+        return _parse_profile(data)
+
+    def change_password(self, current_password: str, new_password: str) -> None:
+        if not current_password or not new_password:
+            raise RankingError("Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới.")
+        if current_password == new_password:
+            raise RankingError("Mật khẩu mới phải khác mật khẩu hiện tại.")
+        self._request(
+            ClientCommand.CHANGE_PASSWORD,
+            {"current_password": current_password, "new_password": new_password},
         )
 
     def _request(self, command: ClientCommand, payload: dict[str, object]) -> dict[str, object]:
@@ -295,4 +313,13 @@ def _parse_record(row: object) -> PersonalRecordItem | None:
         accuracy=float(row["accuracy"]),
         duration_ms=row["duration_ms"],
         finished_at=row["finished_at"],
+    )
+
+
+def _parse_profile(data: dict[str, object]) -> PlayerProfile:
+    return PlayerProfile(
+        player_id=data["player_id"],
+        username=data["username"],
+        display_name=data["display_name"],
+        role=Role(data["role"]),
     )

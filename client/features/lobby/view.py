@@ -48,14 +48,15 @@ class LobbyView(tk.Frame):
         self.difficulty = tk.StringVar(self, value="Tất cả")
         self.message = tk.StringVar(self)
         self.page_label = tk.StringVar(self)
-        self._build(display_name)
+        self._subtitle_var = tk.StringVar(self, value=display_name)
+        self._build()
         self.set_busy(False)
 
     def _label(self, parent: tk.Frame, text: str = "", *, title: bool = False, **options) -> tk.Label:
         return tk.Label(parent, text=text, bg=SURFACE, fg=TEXT if title else MUTED, anchor="w",
                         font=(self._family, 22, "bold") if title else (self._family, 10), **options)
 
-    def _build(self, display_name: str) -> None:
+    def _build(self) -> None:
         content = tk.Frame(self, bg=SURFACE)
         content.pack(fill="both", expand=True, padx=24, pady=20)
         header = tk.Frame(content, bg=SURFACE)
@@ -63,7 +64,7 @@ class LobbyView(tk.Frame):
         heading = tk.Frame(header, bg=SURFACE)
         heading.pack(side="left", fill="x", expand=True)
         self._label(heading, "Sảnh chờ", title=True).pack(fill="x")
-        self._label(heading, display_name).pack(fill="x")
+        self._label(heading, textvariable=self._subtitle_var).pack(fill="x")
         self.logout_button = ttk.Button(header, text="Đăng xuất", style="Secondary.TButton",
                                         command=self._sign_out)
         self.logout_button.pack(side="right", padx=(8, 0))
@@ -122,6 +123,9 @@ class LobbyView(tk.Frame):
                                           command=lambda: self._move(-1))
         self.previous_button.pack(side="right", padx=(8, 6))
         self._label(footer, textvariable=self.page_label).pack(side="right")
+
+    def set_display_name(self, display_name: str) -> None:
+        self._subtitle_var.set(display_name)
 
     def set_busy(self, busy: bool) -> None:
         self._busy = busy

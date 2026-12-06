@@ -33,3 +33,18 @@ class RacePersistenceJob:
     end_reason: str
     player_results: tuple[PlayerResultRecord, ...]
     player_session_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PracticePersistenceJob:
+    """Immutable transaction unit: one completed solo practice by a Player."""
+
+    job_id: str
+    practice_id: str
+    account_id: int
+    text_version_id: str
+    correct_chars: int
+    duration_ns: int
+    started_at: datetime
+    finished_at: datetime
+    session_id: str

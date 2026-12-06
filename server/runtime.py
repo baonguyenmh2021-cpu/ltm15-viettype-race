@@ -39,6 +39,9 @@ from server.application.worker_pool import (
 from server.business.auth.passwords import PASSWORD_ITERATIONS, derive_password, verify_password
 from server.business.lobby.lobby_service import LobbyService
 from server.business.race.models import RaceSession
+from server.business.race.practice_engine import (
+    PracticeCountdownTickEffect, PracticeEngine, PracticeSession, PracticeStartedEffect,
+)
 from server.business.race.progress_service import RACE_BATCH_INTERVAL_NS, ProgressService
 from server.business.race.race_engine import (
     CountdownTickEffect, FinishEffect, RaceCancelledEffect, RaceEngine, RaceFinishedEffect,
@@ -50,7 +53,7 @@ from server.business.room.room_service import RoomService
 from server.config import ServerConfig
 from server.network.udp_discovery import UDPDiscoveryServer
 from server.persistence.db_writer import DbWriter
-from server.persistence.jobs import PlayerResultRecord, RacePersistenceJob
+from server.persistence.jobs import PlayerResultRecord, PracticePersistenceJob, RacePersistenceJob
 from server.repositories.account_repository import (
     AccountConstraintViolation, AccountRepository, AccountStoreUnavailable,
 )
@@ -73,6 +76,8 @@ ROOM_WAIT_TIMER = "ROOM_WAIT"
 RACE_COUNTDOWN_TIMER = "RACE_COUNTDOWN"
 RACE_TIMEOUT_TIMER = "RACE_TIMEOUT"
 RACE_BATCH_TIMER = "RACE_BATCH"
+PRACTICE_COUNTDOWN_TIMER = "PRACTICE_COUNTDOWN"
+PRACTICE_TIMEOUT_TIMER = "PRACTICE_TIMEOUT"
 
 
 def hello_data() -> dict[str, str]:
@@ -134,10 +139,10 @@ class ServerRuntime:
             else (RaceRepository() if config.postgres_accounts else None)
         )
         self._db_writer = (
-            DbWriter(self._admission, self._race_repo.save_race_results)
+            DbWriter(self._admission, self._save_persistence_job)
             if self._race_repo is not None else None
         )
-        self._pending_persistence: dict[str, RacePersistenceJob] = {}
+        self._pending_persistence: dict[str, RacePersistenceJob | PracticePersistenceJob] = {}
         self._pending_accounts: dict[str, _PendingAccountRequest] = {}
         self._reserved_names: set[str] = set()
         self._heartbeats: dict[str, _Heartbeat] = {}
@@ -147,6 +152,7 @@ class ServerRuntime:
         self._next_heartbeat_tick_ns = 0
         self._progress_interval_ns = progress_interval_ns
         self._pending_started_race: RaceSession | None = None
+        self._pending_started_practice: PracticeSession | None = None
         self._pending_finish_effect: FinishEffect | None = None
 
         handlers = {
@@ -171,6 +177,11 @@ class ServerRuntime:
             race_timeout_seconds=race_timeout_seconds,
             assert_owner=self._coordinator.assert_owner_thread,
         )
+        self._practice_engine = PracticeEngine(
+            countdown_seconds=countdown_seconds,
+            timeout_seconds=race_timeout_seconds,
+            assert_owner=self._coordinator.assert_owner_thread,
+        )
         self._account_worker = None
         if self._accounts is not None or self._race_repo is not None:
             worker_handlers = {}
@@ -180,6 +191,8 @@ class ServerRuntime:
                     ClientCommand.GUEST.value: self._check_nickname,
                     ClientCommand.LOGIN.value: self._verify_login,
                     ClientCommand.GET_PROFILE.value: self._query_profile,
+                    ClientCommand.UPDATE_PROFILE.value: self._run_update_profile,
+                    ClientCommand.CHANGE_PASSWORD.value: self._run_change_password,
                 })
             if self._race_repo is not None:
                 worker_handlers.update({
@@ -187,6 +200,7 @@ class ServerRuntime:
                     ClientCommand.GET_RECORDS.value: self._query_records,
                     ClientCommand.GET_HISTORY.value: self._query_history,
                     ClientCommand.GET_RACE_DETAIL.value: self._query_race_detail,
+                    ClientCommand.GET_PRACTICE_HISTORY.value: self._query_practice_history,
                 })
             self._account_worker = BackgroundWorkerPool(
                 self._admission,
@@ -237,6 +251,12 @@ class ServerRuntime:
                 ClientCommand.GET_HISTORY: self._get_history,
                 ClientCommand.GET_RACE_DETAIL: self._get_race_detail,
                 ClientCommand.GET_PROFILE: self._get_profile,
+                ClientCommand.UPDATE_PROFILE: self._update_profile,
+                ClientCommand.CHANGE_PASSWORD: self._change_password,
+                ClientCommand.PRACTICE_START: self._practice_start,
+                ClientCommand.PRACTICE_FINISH: self._practice_finish,
+                ClientCommand.PRACTICE_CANCEL: self._practice_cancel,
+                ClientCommand.GET_PRACTICE_HISTORY: self._get_practice_history,
             }
             if self._accounts is not None:
                 routes[ClientCommand.REGISTER] = self._register
@@ -263,6 +283,14 @@ class ServerRuntime:
             return None
         room = self._room_service.room_for(identity.session_id)
         if room is None:
+            practice = self._practice_engine.active_for_session(identity.session_id)
+            if practice is not None:
+                return replace(
+                    identity,
+                    activity=ActivityState.IN_PRACTICE,
+                    practice_id=practice.practice_id,
+                    practice_state=practice.state,
+                )
             return identity
         participant = self._race_engine.participant_for(room.room_id, identity.session_id)
         race = self._race_engine.race_for_room(room.room_id) if participant is not None else None
@@ -315,6 +343,10 @@ class ServerRuntime:
             if room is not None:
                 snapshot = self._room_service.snapshot_at(room.room_id, result.context.received_at_ns) or room
                 self._publisher.publish_room(room.room_id, ServerMessage.ROOM_UPDATE, snapshot.to_payload())
+        elif command is ClientCommand.PRACTICE_START and self._pending_started_practice is not None:
+            practice = self._pending_started_practice
+            self._pending_started_practice = None
+            self._publish_practice_started(practice, now_ns=result.context.received_at_ns)
         elif command is ClientCommand.FINISH and self._pending_finish_effect is not None:
             effect = self._pending_finish_effect
             self._pending_finish_effect = None
@@ -547,6 +579,158 @@ class ServerRuntime:
         account_id = self._require_player_account_id(context.connection_id)
         return self._submit_query_job(context, {"account_id": account_id})
 
+    def _update_profile(self, context: CommandContext) -> CommandOutcome:
+        if self._accounts is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        account_id = self._require_player_account_id(context.connection_id)
+        display_name = str(context.payload.body["display_name"]).strip()
+        if not display_name:
+            raise CommandRejected(ErrorCode.INVALID_ARGUMENT)
+        return self._submit_query_job(
+            context,
+            {"account_id": account_id, "display_name": display_name},
+        )
+
+    def _change_password(self, context: CommandContext) -> CommandOutcome:
+        if self._accounts is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        account_id = self._require_player_account_id(context.connection_id)
+        body = context.payload.body
+        return self._submit_query_job(
+            context,
+            {
+                "account_id": account_id,
+                "current_password": body["current_password"],
+                "new_password": body["new_password"],
+            },
+        )
+
+    def _get_practice_history(self, context: CommandContext) -> CommandOutcome:
+        if self._race_repo is None:
+            raise CommandRejected(ErrorCode.FEATURE_DISABLED)
+        account_id = self._require_player_account_id(context.connection_id)
+        body = context.payload.body
+        return self._submit_query_job(
+            context,
+            {
+                "account_id": account_id,
+                "page": body["page"],
+                "page_size": body.get("page_size", DEFAULT_PAGE_SIZE),
+            },
+        )
+
+    def _practice_start(self, context: CommandContext) -> CommandOutcome:
+        identity = self._sessions.lookup_connection(context.connection_id)
+        if identity is None or identity.session_id is None or identity.role is None:
+            raise CommandRejected(ErrorCode.UNAUTHENTICATED)
+        difficulty = Difficulty(context.payload.body["difficulty"])
+        text = self._texts.select_random(difficulty)
+        if text is None:
+            raise CommandRejected(ErrorCode.NO_AVAILABLE_TEXT)
+        account_id = self._sessions.account_id_for_session(identity.session_id)
+        practice = self._practice_engine.start(
+            session_id=identity.session_id,
+            connection_id=context.connection_id,
+            role=identity.role,
+            account_id=account_id,
+            text=text,
+        )
+        self._pending_started_practice = practice
+        return CommandOutcome.ok({
+            "practice_id": practice.practice_id,
+            "difficulty": practice.text.difficulty.value,
+            "state": practice.state.value,
+        })
+
+    def _practice_finish(self, context: CommandContext) -> CommandOutcome:
+        identity = self._sessions.lookup_connection(context.connection_id)
+        if identity is None or identity.session_id is None:
+            raise CommandRejected(ErrorCode.UNAUTHENTICATED)
+        body = context.payload.body
+        effect = self._practice_engine.finish(
+            session_id=identity.session_id,
+            practice_id=body["practice_id"],
+            typed_content=body["content"],
+            received_at_ns=context.received_at_ns,
+        )
+        self._scheduler.cancel(timer_kind=PRACTICE_TIMEOUT_TIMER, target_id=effect.practice_id)
+        saved = False
+        if self._db_writer is not None and effect.role is Role.PLAYER and effect.account_id is not None:
+            job = PracticePersistenceJob(
+                job_id=uuid4().hex,
+                practice_id=effect.practice_id,
+                account_id=effect.account_id,
+                text_version_id=effect.text_version_id,
+                correct_chars=effect.correct_chars,
+                duration_ns=effect.duration_ns,
+                started_at=effect.started_at_utc,
+                finished_at=effect.finished_at_utc,
+                session_id=effect.session_id,
+            )
+            self._pending_persistence[job.job_id] = job
+            if self._db_writer.submit(job):
+                saved = True
+            else:
+                del self._pending_persistence[job.job_id]
+        return CommandOutcome.ok({
+            "practice_id": effect.practice_id,
+            "status": "COMPLETED",
+            "wpm": effect.wpm,
+            "accuracy": effect.accuracy,
+            "correct_chars": effect.correct_chars,
+            "total_chars": effect.total_chars,
+            "duration_ms": effect.duration_ms,
+            "saved": saved,
+        })
+
+    def _practice_cancel(self, context: CommandContext) -> CommandOutcome:
+        identity = self._sessions.lookup_connection(context.connection_id)
+        if identity is None or identity.session_id is None:
+            raise CommandRejected(ErrorCode.UNAUTHENTICATED)
+        practice = self._practice_engine.cancel(
+            session_id=identity.session_id,
+            practice_id=context.payload.body["practice_id"],
+        )
+        self._scheduler.cancel(timer_kind=PRACTICE_COUNTDOWN_TIMER, target_id=practice.practice_id)
+        self._scheduler.cancel(timer_kind=PRACTICE_TIMEOUT_TIMER, target_id=practice.practice_id)
+        return CommandOutcome.ok({
+            "practice_id": practice.practice_id,
+            "status": practice.state.value,
+        })
+
+    def _publish_practice_started(self, practice: PracticeSession, *, now_ns: int) -> None:
+        self._publisher.publish_unicast(
+            practice.connection_id,
+            ServerMessage.PRACTICE_TEXT,
+            {
+                "practice_id": practice.practice_id,
+                "text_version_id": practice.text.text_version_id,
+                "title": practice.text.title,
+                "difficulty": practice.text.difficulty.value,
+                "content": practice.text.content,
+                "char_count": practice.text.char_count,
+            },
+        )
+        self._publisher.publish_unicast(
+            practice.connection_id,
+            ServerMessage.PRACTICE_COUNTDOWN,
+            {"practice_id": practice.practice_id, "seconds": practice.countdown_remaining},
+        )
+        self._scheduler.schedule(
+            timer_kind=PRACTICE_COUNTDOWN_TIMER,
+            target_id=practice.practice_id,
+            generation=practice.generation,
+            delay_ns=COUNTDOWN_TICK_NS,
+            base_ns=now_ns,
+        )
+
+    def _cancel_active_practice(self, session_id: str | None) -> None:
+        practice = self._practice_engine.cancel_active(session_id)
+        if practice is None:
+            return
+        self._scheduler.cancel(timer_kind=PRACTICE_COUNTDOWN_TIMER, target_id=practice.practice_id)
+        self._scheduler.cancel(timer_kind=PRACTICE_TIMEOUT_TIMER, target_id=practice.practice_id)
+
     def _require_player_account_id(self, connection_id: str) -> int:
         identity = self._sessions.lookup_connection(connection_id)
         if identity is None or identity.session_id is None:
@@ -677,6 +861,7 @@ class ServerRuntime:
     def _logout(self, context: CommandContext) -> CommandOutcome:
         identity = self._sessions.lookup_connection(context.connection_id)
         self._sessions.logout(context.connection_id)
+        self._cancel_active_practice(identity.session_id)
         self._remove_room_membership(
             identity.session_id, reason="LOGOUT", now_ns=context.received_at_ns,
         )
@@ -836,6 +1021,17 @@ class ServerRuntime:
             raise WorkerJobRejected(ErrorCode.RESULT_NOT_FOUND)
         return detail
 
+    def _query_practice_history(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            return self._race_repo.get_practice_history(
+                account_id=fields["account_id"],
+                page=fields["page"],
+                page_size=fields["page_size"],
+            )
+        except RaceStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+
     def _query_profile(self, job: WorkerJob) -> dict[str, object]:
         fields = job.copy_data()
         try:
@@ -845,6 +1041,50 @@ class ServerRuntime:
         if profile is None:
             raise WorkerJobRejected(ErrorCode.ACCOUNT_NOT_FOUND)
         return profile
+
+    def _run_update_profile(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        try:
+            profile = self._accounts.update_display_name(fields["account_id"], fields["display_name"])
+        except AccountConstraintViolation:
+            raise WorkerJobRejected(ErrorCode.PERSISTENCE_FAILED) from None
+        except AccountStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+        if profile is None:
+            raise WorkerJobRejected(ErrorCode.ACCOUNT_NOT_FOUND)
+        return profile
+
+    def _run_change_password(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        current_password = fields["current_password"]
+        new_password = fields["new_password"]
+        try:
+            account = self._accounts.find_credentials_by_id(fields["account_id"])
+        except AccountStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+
+        if account is None:
+            verify_password(current_password, bytes(32), bytes(16), PASSWORD_ITERATIONS)
+            raise WorkerJobRejected(ErrorCode.ACCOUNT_NOT_FOUND)
+        if not verify_password(
+            current_password, account.password_hash, account.password_salt, account.password_iterations,
+        ):
+            raise WorkerJobRejected(ErrorCode.INVALID_CREDENTIALS)
+        if account.status == "LOCKED":
+            raise WorkerJobRejected(ErrorCode.ACCOUNT_LOCKED)
+        if new_password == current_password:
+            raise WorkerJobRejected(ErrorCode.INVALID_PASSWORD)
+
+        digest, salt, iterations = derive_password(new_password)
+        try:
+            updated = self._accounts.update_password(fields["account_id"], digest, salt, iterations)
+        except AccountConstraintViolation:
+            raise WorkerJobRejected(ErrorCode.PERSISTENCE_FAILED) from None
+        except AccountStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+        if not updated:
+            raise WorkerJobRejected(ErrorCode.ACCOUNT_NOT_FOUND)
+        return {}
 
     def _on_account_completed(self, event: ApplicationEvent) -> None:
         connection_id = event.connection_id
@@ -869,6 +1109,11 @@ class ServerRuntime:
                 or snapshot.session_id != pending.session_id
             ):
                 return
+            if completion.succeeded and pending.command is ClientCommand.UPDATE_PROFILE:
+                self._sessions.update_display_name(
+                    connection_id,
+                    str(completion.copy_data()["display_name"]),
+                )
             outcome = (
                 CommandOutcome.ok(completion.copy_data())
                 if completion.succeeded
@@ -908,6 +1153,7 @@ class ServerRuntime:
         self._heartbeats.pop(connection_id, None)
         identity = self._sessions.disconnected(connection_id)
         if identity is not None:
+            self._cancel_active_practice(identity.session_id)
             self._remove_room_membership(
                 identity.session_id, reason=reason, now_ns=now_ns,
             )
@@ -1000,7 +1246,56 @@ class ServerRuntime:
             self._handle_race_batch_timer(payload, now_ns=event.received_at_ns)
             return
 
+        if payload.timer_kind == PRACTICE_COUNTDOWN_TIMER:
+            self._handle_practice_countdown_timer(payload, now_ns=event.received_at_ns)
+            return
+
+        if payload.timer_kind == PRACTICE_TIMEOUT_TIMER:
+            self._handle_practice_timeout_timer(payload)
+            return
+
         self._unexpected_event(event)
+
+    def _handle_practice_countdown_timer(self, payload: TimerPayload, *, now_ns: int) -> None:
+        effect = self._practice_engine.advance_countdown(
+            payload.target_id, payload.generation, now_ns=now_ns,
+        )
+        if isinstance(effect, PracticeCountdownTickEffect):
+            self._publisher.publish_unicast(
+                effect.connection_id,
+                ServerMessage.PRACTICE_COUNTDOWN,
+                {"practice_id": effect.practice_id, "seconds": effect.seconds},
+            )
+            self._scheduler.schedule(
+                timer_kind=PRACTICE_COUNTDOWN_TIMER,
+                target_id=effect.practice_id,
+                generation=effect.generation,
+                delay_ns=COUNTDOWN_TICK_NS,
+                base_ns=now_ns,
+            )
+        elif isinstance(effect, PracticeStartedEffect):
+            self._publisher.publish_unicast(
+                effect.connection_id,
+                ServerMessage.PRACTICE_GO,
+                {"practice_id": effect.practice_id, "time_limit": effect.time_limit},
+            )
+            self._scheduler.schedule(
+                timer_kind=PRACTICE_TIMEOUT_TIMER,
+                target_id=effect.practice_id,
+                generation=effect.generation,
+                delay_ns=int(self._practice_engine.timeout_seconds * NANOSECONDS_PER_SECOND),
+                base_ns=now_ns,
+            )
+
+    def _handle_practice_timeout_timer(self, payload: TimerPayload) -> None:
+        effect = self._practice_engine.handle_timeout(payload.target_id, payload.generation)
+        if effect is None:
+            return
+        self._publisher.publish_unicast(
+            effect.connection_id,
+            ServerMessage.PRACTICE_TIMEOUT,
+            {"practice_id": effect.practice_id},
+        )
 
     def _handle_room_wait_timer(self, payload: TimerPayload, *, now_ns: int) -> None:
         room_id = payload.target_id
@@ -1145,10 +1440,20 @@ class ServerRuntime:
             del self._pending_persistence[job.job_id]
             self._notify_save_status(job, PersistenceState.FAILED)
 
+    def _save_persistence_job(self, job: RacePersistenceJob | PracticePersistenceJob) -> None:
+        if isinstance(job, PracticePersistenceJob):
+            self._race_repo.save_solo_result(job)
+        else:
+            self._race_repo.save_race_results(job)
+
     def _on_persistence_completed(self, event: ApplicationEvent) -> None:
         completion = event.payload
         job = self._pending_persistence.pop(completion.job_id, None)
         if job is None:
+            return
+        if isinstance(job, PracticePersistenceJob):
+            if not completion.succeeded:
+                LOGGER.warning("Solo practice persistence failed: practice=%s", job.practice_id)
             return
         status = PersistenceState.SAVED if completion.succeeded else PersistenceState.FAILED
         self._notify_save_status(job, status)

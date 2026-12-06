@@ -201,6 +201,25 @@ class TestRankingController(unittest.TestCase):
         self.assertEqual(profile.role, Role.PLAYER)
         self.assertEqual(profile.username, "quyen")
 
+        update_session = _ok_session({
+            "player_id": 5,
+            "username": "quyen",
+            "display_name": "Quyên Mới",
+            "role": "PLAYER",
+        })
+        updated = RankingController(update_session).update_profile("  Quyên Mới  ")  # type: ignore[arg-type]
+        self.assertEqual(update_session.sent[0], (ClientCommand.UPDATE_PROFILE, {"display_name": "Quyên Mới"}))
+        self.assertEqual(updated.display_name, "Quyên Mới")
+
+        pw_session = _ok_session({})
+        RankingController(pw_session).change_password("OldPass1!", "NewPass2@")  # type: ignore[arg-type]
+        self.assertEqual(
+            pw_session.sent[0],
+            (ClientCommand.CHANGE_PASSWORD, {"current_password": "OldPass1!", "new_password": "NewPass2@"}),
+        )
+        with self.assertRaises(RankingError):
+            RankingController(pw_session).change_password("Same123!", "Same123!")  # type: ignore[arg-type]
+
     def test_error_status_raises_ranking_error(self) -> None:
         session = _err_session(ErrorCode.FORBIDDEN)
         controller = RankingController(session)  # type: ignore[arg-type]
@@ -250,6 +269,12 @@ class _StubRankingController:
     def get_profile(self) -> PlayerProfile:
         return PlayerProfile(player_id=7, username="an", display_name="An", role=Role.PLAYER)
 
+    def update_profile(self, display_name: str) -> PlayerProfile:
+        return PlayerProfile(player_id=7, username="an", display_name=display_name, role=Role.PLAYER)
+
+    def change_password(self, current_password: str, new_password: str) -> None:
+        return None
+
 
 class TestSidebarAndViews(unittest.TestCase):
     def setUp(self) -> None:
@@ -276,11 +301,17 @@ class TestSidebarAndViews(unittest.TestCase):
             on_logout=lambda: None,
             on_disconnect=lambda: None,
         )
-        self.assertEqual(set(player_nav._nav_buttons), {"lobby", "leaderboard", "profile", "history", "records"})
+        self.assertEqual(set(player_nav._nav_buttons), {"lobby", "practice", "leaderboard", "profile", "history", "records"})
         player_nav._nav_buttons["records"].invoke()
         self.assertEqual(nav_clicks, ["records"])
         player_nav.set_active("records")
         self.assertEqual(player_nav._active, "records")
+        player_nav.set_display_name("An Mới")
+        self.assertEqual(player_nav._user_var.get(), "An Mới · Tài khoản")
+        player_nav.set_navigation_locked(True)
+        self.assertEqual(str(player_nav._nav_buttons["lobby"].cget("state")), "disabled")
+        player_nav.set_navigation_locked(False)
+        self.assertEqual(str(player_nav._nav_buttons["lobby"].cget("state")), "normal")
 
         guest_nav = SidebarNav(
             self.root,
@@ -291,7 +322,7 @@ class TestSidebarAndViews(unittest.TestCase):
             on_logout=lambda: None,
             on_disconnect=lambda: None,
         )
-        self.assertEqual(set(guest_nav._nav_buttons), {"lobby", "leaderboard"})
+        self.assertEqual(set(guest_nav._nav_buttons), {"lobby", "practice", "leaderboard"})
 
     def test_ranking_and_profile_views_refresh(self) -> None:
         stub = _StubRankingController()
@@ -322,13 +353,35 @@ class TestSidebarAndViews(unittest.TestCase):
         hist.refresh()
         self.assertEqual(len(hist.table.get_children()), 1)
 
+        updated_profiles: list[PlayerProfile] = []
         prof = ProfileView(
             self.root, stub, font_family="Segoe UI", submit=sync_submit,  # type: ignore[arg-type]
             on_login_screen=lambda _: None, on_leave=lambda _m, _f: None,
+            on_profile_updated=updated_profiles.append,
         )
         prof.refresh()
         self.assertEqual(prof.username_var.get(), "an")
         self.assertEqual(prof.player_id_var.get(), "#7")
+        self.assertEqual(prof.edit_display_name_var.get(), "An")
+
+        prof.edit_display_name_var.set("An Mới")
+        prof._save_profile()
+        self.assertEqual(prof.display_name_var.get(), "An Mới")
+        self.assertEqual(len(updated_profiles), 1)
+        self.assertEqual(updated_profiles[0].display_name, "An Mới")
+
+        prof.current_password_var.set("OldPass123!")
+        prof.new_password_var.set("NewPass456!")
+        prof.confirm_password_var.set("Mismatch!")
+        prof._change_password()
+        self.assertIn("chưa khớp", prof.message.get())
+
+        prof.confirm_password_var.set("NewPass456!")
+        prof._change_password()
+        self.assertEqual(prof.current_password_var.get(), "")
+        self.assertEqual(prof.new_password_var.get(), "")
+        self.assertEqual(prof.confirm_password_var.get(), "")
+        self.assertIn("thành công", prof.message.get())
 
 
 if __name__ == "__main__":

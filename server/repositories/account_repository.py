@@ -155,3 +155,55 @@ class AccountRepository:
             "display_name": row[2],
             "role": row[3],
         }
+
+    def find_credentials_by_id(self, account_id: int) -> AccountCredentials | None:
+        """Fetch stored credentials by account ID."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT account_id, display_name, password_hash, password_salt,
+                       password_iterations, role, status
+                FROM accounts WHERE account_id = %s
+                """,
+                (account_id,),
+            ).fetchone()
+        return AccountCredentials(*row) if row is not None else None
+
+    def update_display_name(self, account_id: int, display_name: str) -> dict[str, object] | None:
+        """Update an account's display name and return the updated profile."""
+        now = datetime.now(UTC)
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                UPDATE accounts
+                SET display_name = %s, updated_at = %s
+                WHERE account_id = %s
+                RETURNING account_id, username, display_name, role
+                """,
+                (display_name, now, account_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "player_id": int(row[0]),
+            "username": row[1],
+            "display_name": row[2],
+            "role": row[3],
+        }
+
+    def update_password(
+        self, account_id: int, password_hash: bytes, password_salt: bytes, password_iterations: int,
+    ) -> bool:
+        """Update an account's PBKDF2 password digest, salt, and iteration count."""
+        now = datetime.now(UTC)
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                UPDATE accounts
+                SET password_hash = %s, password_salt = %s, password_iterations = %s, updated_at = %s
+                WHERE account_id = %s
+                RETURNING account_id
+                """,
+                (password_hash, password_salt, password_iterations, now, account_id),
+            ).fetchone()
+        return row is not None
