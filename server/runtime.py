@@ -39,6 +39,10 @@ from server.repositories.account_repository import (
 )
 
 LOGGER = logging.getLogger(__name__)
+
+_ROOM_CHANGING_COMMANDS = frozenset({
+    ClientCommand.READY, ClientCommand.UNREADY, ClientCommand.SET_DIFFICULTY,
+})
 STARTUP_TIMEOUT_SECONDS = 5.0
 DIAGNOSTIC_MODE = "NETWORK_SMOKE_TEST"
 NANOSECONDS_PER_SECOND = 1_000_000_000
@@ -154,6 +158,9 @@ class ServerRuntime:
                 ClientCommand.JOIN: self._join_room,
                 ClientCommand.GET_ROOM: self._get_room,
                 ClientCommand.LEAVE: self._leave_room,
+                ClientCommand.READY: self._ready,
+                ClientCommand.UNREADY: self._unready,
+                ClientCommand.SET_DIFFICULTY: self._set_difficulty,
             }
             if self._account_worker is not None:
                 routes[ClientCommand.REGISTER] = self._register
@@ -202,9 +209,17 @@ class ServerRuntime:
 
     def _publish_command_result(self, result: DispatchResult) -> None:
         self._publisher.handle_result(result)
-        if result.context.command is ClientCommand.JOIN and result.outcome.status is DispatchStatus.OK:
+        if result.outcome.status is not DispatchStatus.OK:
+            return
+        command = result.context.command
+        if command is ClientCommand.JOIN:
             snapshot = result.outcome.copy_data()
             self._publisher.publish_room(snapshot["room_id"], ServerMessage.ROOM_UPDATE, snapshot)
+        elif command in _ROOM_CHANGING_COMMANDS:
+            # These replies are small (ready flag / room snapshot); the whole room gets the new snapshot.
+            room = self._room_service.room_for(self._room_member(result.context.connection_id).id)
+            if room is not None:
+                self._publisher.publish_room(room.room_id, ServerMessage.ROOM_UPDATE, room.to_payload())
 
     def _hello(self, context: CommandContext) -> CommandOutcome:
         if context.payload.body["version"] != PROTOCOL_VERSION:
@@ -278,6 +293,21 @@ class ServerRuntime:
     def _leave_room(self, context: CommandContext) -> CommandOutcome:
         self._remove_room_membership(self._room_member(context.connection_id).id)
         return CommandOutcome.ok({})
+
+    def _ready(self, context: CommandContext) -> CommandOutcome:
+        self._room_service.set_ready(self._room_member(context.connection_id).id, True)
+        return CommandOutcome.ok({"ready": True})
+
+    def _unready(self, context: CommandContext) -> CommandOutcome:
+        self._room_service.set_ready(self._room_member(context.connection_id).id, False)
+        return CommandOutcome.ok({"ready": False})
+
+    def _set_difficulty(self, context: CommandContext) -> CommandOutcome:
+        snapshot = self._room_service.set_difficulty(
+            self._room_member(context.connection_id).id,
+            Difficulty(context.payload.body["difficulty"]),
+        )
+        return CommandOutcome.ok(snapshot.to_payload())
 
     def _remove_room_membership(self, session_id: str | None) -> None:
         room = self._room_service.leave(session_id)

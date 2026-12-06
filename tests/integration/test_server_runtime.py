@@ -12,11 +12,12 @@ from uuid import uuid4
 
 from client.features.auth.controller import AuthController, AuthError
 from client.features.connection.controller import ConnectionController
+from client.features.lobby.controller import LobbyController, LobbyError, RoomPage
 from client.network.client_session import ClientSession
 from client.network.udp_discovery import UDPDiscoveryClient
 from common.commands import ClientCommand, ServerMessage
 from common.constants import PROTOCOL_VERSION
-from common.enums import Role
+from common.enums import Difficulty, Role, RoomState, RoomType
 from common.error_codes import ErrorCode
 from common.protocol import decode_message, encode_message
 from server.config import ServerConfig
@@ -457,12 +458,127 @@ class TestServerRuntime(unittest.TestCase):
         original = auth.enter_guest("Khách thử")
         self.assertEqual((original.display_name, original.role), ("Khách thử", Role.GUEST))
         self.assertIsNone(original.player_id)
+        lobby = LobbyController(connection.session)
+        self.assertEqual(lobby.list_rooms(), RoomPage(1, 20, 0, ()))
         with self.assertRaisesRegex(AuthError, "VTRP 105"):
             other_auth.enter_guest("Khách thử")
         auth.logout()
         self.assertTrue(connection.is_connected)
+        with self.assertRaisesRegex(LobbyError, "VTRP 101"):
+            lobby.list_rooms()
         next_guest = other_auth.enter_guest("Khách thử")
         self.assertNotEqual(original.session_id, next_guest.session_id)
+
+    def test_create_public_room_get_snapshot_and_leave_on_same_tcp(self):
+        runtime, _ = self.start_runtime(enable_guest=True)
+        with (
+            socket.create_connection(runtime.network.server.bound_address, timeout=5) as peer,
+            peer.makefile("rb") as reader,
+        ):
+            self.negotiate(peer, reader)
+            fields = {"room_name": "Đua công khai", "capacity": 2,
+                      "room_type": "PUBLIC", "difficulty": "EASY"}
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.CREATE, "create-before-auth", **fields,
+            ), ErrorCode.UNAUTHENTICATED)
+            identity = self.exchange(peer, reader, ClientCommand.GUEST, "guest", nickname="Hằng").payload["data"]
+            created = self.exchange(peer, reader, ClientCommand.CREATE, "create", **fields)
+            self.assertEqual(created.command, ServerMessage.OK)
+            room = created.payload["data"]
+            self.assertEqual(room["host_id"], identity["session_id"])
+            self.assertEqual(room["members"], [{"id": identity["session_id"], "name": "Hằng", "ready": False}])
+            room_id = room["room_id"]
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.CREATE, "create-again", **fields,
+            ), ErrorCode.INVALID_STATE)
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.GET_ROOM, "other-room", room_id="other",
+            ), ErrorCode.NOT_IN_ROOM)
+            snapshot = self.exchange(peer, reader, ClientCommand.GET_ROOM, "get", room_id=room_id)
+            self.assertEqual(snapshot.payload["data"], room)
+            left = self.exchange(peer, reader, ClientCommand.LEAVE, "leave", room_id=room_id)
+            self.assertEqual(left.command, ServerMessage.OK)
+            listed = self.exchange(peer, reader, ClientCommand.LIST_ROOMS, "list", page=1)
+            self.assertEqual(listed.payload["data"]["rooms"], [])
+            self.assert_error(self.exchange(
+                peer, reader, ClientCommand.JOIN, "join-closed", room_id=room_id,
+            ), ErrorCode.ROOM_NOT_FOUND)
+
+    def test_private_room_join_updates_members_and_transfers_host_on_disconnect(self):
+        runtime, _ = self.start_runtime(enable_guest=True)
+        host_connection, host_auth = self.open_auth_controller(runtime)
+        guest_connection, guest_auth = self.open_auth_controller(runtime)
+        observer_connection, observer_auth = self.open_auth_controller(runtime)
+        host_auth.enter_guest("Chủ phòng")
+        guest_identity = guest_auth.enter_guest("Khách tham gia")
+        observer_auth.enter_guest("Người xem")
+        host = LobbyController(host_connection.session)
+        guest = LobbyController(guest_connection.session)
+        observer = LobbyController(observer_connection.session)
+        password = "  khóa phòng  "
+        room = host.create_room(name="Phòng riêng", capacity=2, room_type=RoomType.PRIVATE,
+                                difficulty=Difficulty.HARD, password=password)
+        self.assertEqual((room.state, len(room.members)), (RoomState.WAITING, 1))
+        self.assertEqual(observer.list_rooms().rooms[0].room_type, RoomType.PRIVATE)
+        with self.assertRaisesRegex(LobbyError, "VTRP 203"):
+            guest.join_room(room.room_id, password.strip())
+        joined = guest.join_room(room.room_id, password)
+        self.assertEqual([member.name for member in joined.members], ["Chủ phòng", "Khách tham gia"])
+        self.assertEqual(self.wait_for_room_update(host, room.room_id), joined)
+        with self.assertRaisesRegex(LobbyError, "VTRP 202"):
+            observer.join_room(room.room_id, password)
+        self.assertIsNone(observer.poll_room(room.room_id))
+        self.assertEqual(self.wait_for_room_update(guest, room.room_id), joined)
+
+        host_connection.session.close()
+        updated = self.wait_for_room_update(guest, room.room_id)
+        self.assertEqual(updated.host_id, guest_identity.session_id)
+        self.assertEqual([member.id for member in updated.members], [guest_identity.session_id])
+        guest.leave_room(room.room_id)
+        self.assertTrue(guest_connection.is_connected)
+        self.assertEqual(observer.list_rooms().total, 0)
+
+    def test_ready_unready_and_host_difficulty_broadcast_room_updates(self):
+        runtime, _ = self.start_runtime(enable_guest=True)
+        host_connection, host_auth = self.open_auth_controller(runtime)
+        guest_connection, guest_auth = self.open_auth_controller(runtime)
+        host_auth.enter_guest("Chủ phòng")
+        guest_identity = guest_auth.enter_guest("Khách")
+        host = LobbyController(host_connection.session)
+        guest = LobbyController(guest_connection.session)
+        room = host.create_room(name="Phòng sẵn sàng", capacity=3, room_type=RoomType.PUBLIC,
+                                difficulty=Difficulty.EASY, password=None)
+        guest.join_room(room.room_id, None)
+        self.wait_for_room_update(host, room.room_id)
+        self.wait_for_room_update(guest, room.room_id)
+
+        self.assertIs(guest.set_ready(room.room_id, True), True)
+        for watcher in (host, guest):
+            update = self.wait_for_room_update(watcher, room.room_id)
+            self.assertEqual({m.id: m.ready for m in update.members},
+                             {room.host_id: False, guest_identity.session_id: True})
+        self.assertIs(guest.set_ready(room.room_id, False), False)
+        self.assertFalse(self.wait_for_room_update(host, room.room_id).members[1].ready)
+        self.wait_for_room_update(guest, room.room_id)
+
+        with self.assertRaisesRegex(LobbyError, "VTRP 206"):
+            guest.set_difficulty(room.room_id, Difficulty.HARD)
+        host.set_ready(room.room_id, True)
+        self.wait_for_room_update(host, room.room_id)
+        self.wait_for_room_update(guest, room.room_id)
+        changed = host.set_difficulty(room.room_id, Difficulty.HARD)
+        self.assertEqual(changed.difficulty, Difficulty.HARD)
+        self.assertFalse(any(member.ready for member in changed.members))
+        self.assertEqual(self.wait_for_room_update(guest, room.room_id), changed)
+
+    def wait_for_room_update(self, lobby, room_id):
+        until = time.monotonic() + 3
+        while time.monotonic() < until:
+            update = lobby.poll_room(room_id)
+            if update is not None:
+                return update
+            time.sleep(0.01)
+        self.fail("No ROOM_UPDATE arrived")
 
     def test_desktop_registration_login_and_errors_on_the_same_session(self):
         runtime, _ = self.start_runtime(account_db=self.account_db())
@@ -476,6 +592,7 @@ class TestServerRuntime(unittest.TestCase):
         identity = auth.login("ui_player", password)
         self.assertEqual((identity.player_id, identity.display_name, identity.role),
                          (player_id, "Người chơi UI", Role.PLAYER))
+        self.assertEqual(LobbyController(connection.session).list_rooms(), RoomPage(1, 20, 0, ()))
         auth.logout()
         self.assertTrue(connection.is_connected)
         self.assertNotEqual(auth.login("ui_player", password).session_id, identity.session_id)

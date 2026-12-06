@@ -88,6 +88,21 @@ class LobbyController:
         self._request(ClientCommand.LEAVE, {"room_id": room_id})
         self._room_update = None
 
+    def set_ready(self, room_id: str, ready: bool) -> bool:
+        """Tell the server this player is (not) ready; returns the confirmed flag."""
+        command = ClientCommand.READY if ready else ClientCommand.UNREADY
+        confirmed = self._request(command, {"room_id": room_id}).get("ready")
+        if confirmed is not ready:
+            self._session.close()
+            raise ConnectionError("Máy chủ xác nhận trạng thái sẵn sàng không hợp lệ. Hãy kết nối lại.")
+        return confirmed
+
+    def set_difficulty(self, room_id: str, difficulty: Difficulty) -> RoomSnapshot:
+        """Host only: change difficulty; the server clears every READY flag."""
+        return self._read_room_reply(
+            ClientCommand.SET_DIFFICULTY, {"room_id": room_id, "difficulty": difficulty.value},
+        )
+
     def _read_room_reply(self, command: ClientCommand, payload: dict[str, object]) -> RoomSnapshot:
         data = self._request(command, payload)
         try:

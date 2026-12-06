@@ -81,3 +81,33 @@ class RoomService:
         updated = replace(snapshot, members=members, host_id=host)
         self._rooms.save(updated, room_type=self._rooms.get(room_id).room_type)
         return updated
+
+    def set_ready(self, session_id: str | None, ready: bool) -> RoomSnapshot:
+        """Set one member's READY flag. Repeating the same value is accepted (idempotent)."""
+        snapshot = self.room_for(session_id)
+        if snapshot is None:
+            raise CommandRejected(ErrorCode.NOT_IN_ROOM)
+        if snapshot.state is not RoomState.WAITING:
+            raise CommandRejected(ErrorCode.INVALID_STATE)
+        members = tuple(
+            replace(member, ready=ready) if member.id == session_id else member
+            for member in snapshot.members
+        )
+        return self._save_members(snapshot, members)
+
+    def set_difficulty(self, session_id: str | None, difficulty: Difficulty) -> RoomSnapshot:
+        """Host-only. Changing the text pool invalidates every READY (DEC-41)."""
+        snapshot = self.room_for(session_id)
+        if snapshot is None:
+            raise CommandRejected(ErrorCode.NOT_IN_ROOM)
+        if snapshot.host_id != session_id:
+            raise CommandRejected(ErrorCode.NOT_ROOM_HOST)
+        if snapshot.state is not RoomState.WAITING:
+            raise CommandRejected(ErrorCode.INVALID_STATE)
+        members = tuple(replace(member, ready=False) for member in snapshot.members)
+        return self._save_members(replace(snapshot, difficulty=difficulty), members)
+
+    def _save_members(self, snapshot: RoomSnapshot, members: tuple[RoomMember, ...]) -> RoomSnapshot:
+        updated = replace(snapshot, members=members)
+        self._rooms.save(updated, room_type=self._rooms.get(snapshot.room_id).room_type)
+        return updated
