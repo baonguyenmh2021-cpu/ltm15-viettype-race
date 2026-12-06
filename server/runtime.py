@@ -154,6 +154,9 @@ class ServerRuntime:
         self._pending_started_race: RaceSession | None = None
         self._pending_started_practice: PracticeSession | None = None
         self._pending_finish_effect: FinishEffect | None = None
+        self._pending_chat_room: tuple[str, dict[str, object]] | None = None
+        self._pending_chat_private: tuple[str, dict[str, object]] | None = None
+        self._online_exclude_conn: str | None = None
 
         handlers = {
             EventType.CONNECTED: self._on_connected,
@@ -253,6 +256,9 @@ class ServerRuntime:
                 ClientCommand.GET_PROFILE: self._get_profile,
                 ClientCommand.UPDATE_PROFILE: self._update_profile,
                 ClientCommand.CHANGE_PASSWORD: self._change_password,
+                ClientCommand.LIST_ONLINE: self._list_online,
+                ClientCommand.CHAT_ROOM: self._chat_room,
+                ClientCommand.CHAT_PRIVATE: self._chat_private,
                 ClientCommand.PRACTICE_START: self._practice_start,
                 ClientCommand.PRACTICE_FINISH: self._practice_finish,
                 ClientCommand.PRACTICE_CANCEL: self._practice_cancel,
@@ -307,6 +313,12 @@ class ServerRuntime:
     def _resolve_audience(
         self, audience: Audience, resource_id: str | None, _message: ServerMessage,
     ) -> tuple[str, ...]:
+        if audience is Audience.PARTICIPANTS:
+            return tuple(
+                cid
+                for cid, _sid, _name, _role in self._sessions.active_participants()
+                if cid != self._online_exclude_conn
+            )
         if resource_id is None:
             return ()
         if audience is Audience.ROOM:
@@ -360,6 +372,26 @@ class ServerRuntime:
                         ServerMessage.RACE,
                         self._progress_service.build_snapshot(race).to_payload(),
                     )
+        elif command is ClientCommand.CHAT_ROOM and self._pending_chat_room is not None:
+            room_id, payload = self._pending_chat_room
+            self._pending_chat_room = None
+            self._publisher.publish_room(room_id, ServerMessage.CHAT_MESSAGE, payload)
+        elif command is ClientCommand.CHAT_PRIVATE and self._pending_chat_private is not None:
+            target_conn, payload = self._pending_chat_private
+            self._pending_chat_private = None
+            self._publisher.publish_unicast(target_conn, ServerMessage.PRIVATE_MESSAGE, payload)
+
+        if command in (
+            ClientCommand.GUEST,
+            ClientCommand.LOGOUT,
+            ClientCommand.CREATE,
+            ClientCommand.JOIN,
+            ClientCommand.LEAVE,
+            ClientCommand.PRACTICE_START,
+            ClientCommand.PRACTICE_FINISH,
+            ClientCommand.PRACTICE_CANCEL,
+        ):
+            self._publish_online_update(exclude_connection_id=result.context.connection_id)
 
     def _hello(self, context: CommandContext) -> CommandOutcome:
         if context.payload.body["version"] != PROTOCOL_VERSION:
@@ -391,6 +423,86 @@ class ServerRuntime:
             "display_name": nickname,
             "role": Role.GUEST.value,
         })
+
+    def _list_online(self, _context: CommandContext) -> CommandOutcome:
+        return CommandOutcome.ok(self._online_payload())
+
+    def _chat_room(self, context: CommandContext) -> CommandOutcome:
+        member = self._room_member(context.connection_id)
+        room = self._room_service.room_for(member.id)
+        if room is None or room.room_id != context.payload.body["room_id"]:
+            raise CommandRejected(ErrorCode.NOT_IN_ROOM)
+        content = str(context.payload.body["content"]).strip()
+        if not content:
+            raise CommandRejected(ErrorCode.EMPTY_MESSAGE)
+        sent_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        self._pending_chat_room = (
+            room.room_id,
+            {
+                "room_id": room.room_id,
+                "sender_id": member.id,
+                "sender_name": member.name,
+                "content": content,
+                "sent_at": sent_at,
+            },
+        )
+        return CommandOutcome.ok({
+            "room_id": room.room_id,
+            "sent_at": sent_at,
+        })
+
+    def _chat_private(self, context: CommandContext) -> CommandOutcome:
+        sender = self._sessions.lookup_connection(context.connection_id)
+        sender_name = self._sessions.display_name(context.connection_id)
+        if sender is None or sender.session_id is None or sender_name is None:
+            raise CommandRejected(ErrorCode.UNAUTHENTICATED)
+        recipient_id = str(context.payload.body["recipient_id"])
+        if recipient_id == sender.session_id:
+            raise CommandRejected(ErrorCode.INVALID_ARGUMENT)
+        target = self._sessions.find_participant_session(recipient_id)
+        if target is None:
+            raise CommandRejected(ErrorCode.RECIPIENT_OFFLINE)
+        target_conn_id, recipient_name, _role = target
+        content = str(context.payload.body["content"]).strip()
+        if not content:
+            raise CommandRejected(ErrorCode.EMPTY_MESSAGE)
+        sent_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        self._pending_chat_private = (
+            target_conn_id,
+            {
+                "sender_id": sender.session_id,
+                "sender_name": sender_name,
+                "recipient_id": recipient_id,
+                "content": content,
+                "sent_at": sent_at,
+            },
+        )
+        return CommandOutcome.ok({
+            "recipient_id": recipient_id,
+            "recipient_name": recipient_name,
+            "content": content,
+            "sent_at": sent_at,
+        })
+
+    def _online_payload(self) -> dict[str, object]:
+        users = []
+        for connection_id, session_id, display_name, role in self._sessions.active_participants():
+            auth = self._authorization_for(connection_id)
+            activity = auth.activity if auth is not None and auth.activity is not None else ActivityState.LOBBY
+            users.append({
+                "id": session_id,
+                "name": display_name,
+                "role": role.value,
+                "activity": activity.value,
+            })
+        return {"users": users}
+
+    def _publish_online_update(self, *, exclude_connection_id: str | None = None) -> None:
+        self._online_exclude_conn = exclude_connection_id
+        try:
+            self._publisher.publish_global(ServerMessage.ONLINE_UPDATE, self._online_payload())
+        finally:
+            self._online_exclude_conn = None
 
     def _list_rooms(self, context: CommandContext) -> CommandOutcome:
         body = context.payload.body
@@ -1120,6 +1232,8 @@ class ServerRuntime:
                 else CommandOutcome.err(completion.error_code)
             )
             self._publisher.publish_reply(connection_id, pending.command, pending.request_id, outcome)
+            if completion.succeeded and pending.command is ClientCommand.UPDATE_PROFILE:
+                self._publish_online_update(exclude_connection_id=connection_id)
             return
 
         if snapshot.connection_state is not ConnectionState.CONNECTED:
@@ -1138,6 +1252,8 @@ class ServerRuntime:
             except CommandRejected as error:
                 outcome = CommandOutcome.err(error.code)
         self._publisher.publish_reply(connection_id, pending.command, pending.request_id, outcome)
+        if outcome.status is DispatchStatus.OK and pending.command in (ClientCommand.LOGIN, ClientCommand.GUEST):
+            self._publish_online_update(exclude_connection_id=connection_id)
 
     def _on_connected(self, event: ApplicationEvent) -> None:
         self._sessions.connected(event.connection_id)
@@ -1157,6 +1273,8 @@ class ServerRuntime:
             self._remove_room_membership(
                 identity.session_id, reason=reason, now_ns=now_ns,
             )
+            if identity.session_id is not None:
+                self._publish_online_update(exclude_connection_id=connection_id)
 
     def _close(self, connection_id: str, reason: str) -> None:
         # Suppress queued commands while the supervisor closes the socket.

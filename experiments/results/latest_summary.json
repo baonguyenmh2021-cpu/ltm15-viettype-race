@@ -1,0 +1,75 @@
+{
+  "generated_at": "2026-12-06T18:04:42.612047Z",
+  "tcp_rtt": [
+    {
+      "clients": 1,
+      "requests_per_client": 15,
+      "total_requests": 15,
+      "total_seconds": 0.3173,
+      "throughput_rps": 47.28,
+      "min_ms": 20.747,
+      "mean_ms": 21.024,
+      "p95_ms": 21.21,
+      "max_ms": 21.509
+    },
+    {
+      "clients": 2,
+      "requests_per_client": 15,
+      "total_requests": 30,
+      "total_seconds": 0.3229,
+      "throughput_rps": 92.9,
+      "min_ms": 20.598,
+      "mean_ms": 21.146,
+      "p95_ms": 22.183,
+      "max_ms": 22.799
+    },
+    {
+      "clients": 4,
+      "requests_per_client": 15,
+      "total_requests": 60,
+      "total_seconds": 0.3273,
+      "throughput_rps": 183.33,
+      "min_ms": 20.473,
+      "mean_ms": 21.195,
+      "p95_ms": 22.385,
+      "max_ms": 22.757
+    }
+  ],
+  "udp_loss": [
+    {
+      "loss_rate": 0.0,
+      "trials": 4,
+      "successes": 4,
+      "success_rate": 1.0,
+      "mean_ms": 262.59
+    },
+    {
+      "loss_rate": 0.25,
+      "trials": 4,
+      "successes": 4,
+      "success_rate": 1.0,
+      "mean_ms": 589.6
+    },
+    {
+      "loss_rate": 0.5,
+      "trials": 4,
+      "successes": 4,
+      "success_rate": 1.0,
+      "mean_ms": 458.87
+    }
+  ],
+  "progress_sync": [
+    {
+      "interval_ms": 100.0,
+      "progress_updates_sent": 10,
+      "race_snapshots_received": 8,
+      "race_duration_ms": 500.25
+    },
+    {
+      "interval_ms": 200.0,
+      "progress_updates_sent": 10,
+      "race_snapshots_received": 8,
+      "race_duration_ms": 898.57
+    }
+  ]
+}

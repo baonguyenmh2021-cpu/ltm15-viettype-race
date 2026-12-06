@@ -17,6 +17,7 @@ Responsibilities:
 import threading
 import time
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
@@ -179,6 +180,15 @@ class ClientSession:
         self._ended = False
 
         self._failure: Exception | None = None
+
+        self._event_observer: Callable[[DecodedMessage], None] | None = None
+
+    def set_event_observer(
+        self,
+        observer: Callable[[DecodedMessage], None] | None,
+    ) -> None:
+        """Register an observer notified on every forwarded server event."""
+        self._event_observer = observer
 
     # ==============================================
     # 4. PUBLIC PROPERTIES
@@ -686,6 +696,8 @@ class ClientSession:
                 # responses to the application.
 
                 items.append(message)
+                if self._event_observer is not None and isinstance(message, DecodedMessage):
+                    self._event_observer(message)
 
             else:
 

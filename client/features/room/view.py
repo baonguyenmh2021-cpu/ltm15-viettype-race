@@ -1,5 +1,6 @@
 """Create a room and display its waiting room (UI-05 and UI-06)."""
 
+from datetime import datetime, timedelta, timezone
 import math
 import time
 import tkinter as tk
@@ -103,6 +104,7 @@ class RoomView(tk.Frame):
         on_leave: Callable[[], None],
         on_ready: Callable[[bool], None] | None = None,
         on_difficulty: Callable[[Difficulty], None] | None = None,
+        on_chat: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(parent, bg=BACKGROUND)
         self.room_id = snapshot.room_id
@@ -111,6 +113,7 @@ class RoomView(tk.Frame):
         self._on_leave = on_leave
         self._on_ready = on_ready
         self._on_difficulty = on_difficulty
+        self._on_chat = on_chat
         self._snapshot = snapshot
         self._busy = False
         self._wait_after_id: str | None = None
@@ -124,6 +127,7 @@ class RoomView(tk.Frame):
         self.wait_status = tk.StringVar(self)
         self.wait_hint = tk.StringVar(self)
         self.ready_summary = tk.StringVar(self)
+        self.chat_draft = tk.StringVar(self)
 
         self._build()
         self.display(snapshot)
@@ -247,6 +251,44 @@ class RoomView(tk.Frame):
         rule_hint.pack(fill="x")
         rule_hint.bind("<Configure>", lambda event: rule_hint.configure(wraplength=max(120, event.width)))
 
+        tk.Frame(right_body, bg=BORDER, height=1).pack(fill="x", pady=(10, 8))
+        tk.Label(
+            right_body, text="Chat phòng", bg=SURFACE, fg=TEXT,
+            font=(self._family, 10, "bold"), anchor="w",
+        ).pack(fill="x", pady=(0, 4))
+
+        chat_input_row = tk.Frame(right_body, bg=SURFACE)
+        chat_input_row.pack(side="bottom", fill="x", pady=(6, 0))
+        self.chat_entry = ttk.Entry(chat_input_row, textvariable=self.chat_draft, style="Endpoint.TEntry")
+        self.chat_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.chat_entry.bind("<Return>", lambda _event: self._submit_chat())
+        self.chat_send_button = ttk.Button(
+            chat_input_row, text="Gửi", style="Secondary.TButton", command=self._submit_chat,
+        )
+        self.chat_send_button.pack(side="right")
+
+        chat_box = tk.Frame(right_body, bg=BACKGROUND, highlightbackground=BORDER, highlightthickness=1)
+        chat_box.pack(fill="both", expand=True)
+        self.chat_log = tk.Text(
+            chat_box,
+            height=4,
+            wrap="word",
+            bg=BACKGROUND,
+            fg=TEXT,
+            font=(self._family, 9),
+            relief="flat",
+            padx=8,
+            pady=6,
+            state="disabled",
+        )
+        chat_scroll = ttk.Scrollbar(chat_box, orient="vertical", command=self.chat_log.yview)
+        self.chat_log.configure(yscrollcommand=chat_scroll.set)
+        self.chat_log.tag_configure("self", foreground=BLUE)
+        self.chat_log.tag_configure("peer", foreground=TEXT)
+        self.chat_log.tag_configure("time", foreground=MUTED)
+        chat_scroll.pack(side="right", fill="y")
+        self.chat_log.pack(side="left", fill="both", expand=True)
+
         tk.Label(
             self, textvariable=self.message, bg=BACKGROUND, fg=ERROR,
             font=(self._family, 10), anchor="w",
@@ -346,6 +388,32 @@ class RoomView(tk.Frame):
         self.difficulty_picker.configure(
             state="readonly" if (not self._busy and waiting and is_host) else "disabled"
         )
+        can_chat = not self._busy and self._on_chat is not None
+        self.chat_entry.configure(state="normal" if can_chat else "disabled")
+        self.chat_send_button.configure(state="normal" if can_chat else "disabled")
+
+    def append_chat(self, sender_name: str, content: str, sent_at: str, *, is_self: bool) -> None:
+        try:
+            dt = datetime.fromisoformat(sent_at.replace("Z", "+00:00"))
+            time_s = dt.astimezone(timezone(timedelta(hours=7))).strftime("%H:%M")
+        except ValueError:
+            time_s = "--:--"
+        self.chat_log.configure(state="normal")
+        self.chat_log.insert("end", f"[{time_s}] ", ("time",))
+        self.chat_log.insert("end", f"{sender_name}: ", ("self" if is_self else "peer",))
+        self.chat_log.insert("end", f"{content}\n")
+        self.chat_log.see("end")
+        self.chat_log.configure(state="disabled")
+
+    def _submit_chat(self) -> None:
+        if self._busy or self._on_chat is None:
+            return
+        text = self.chat_draft.get().strip()
+        if not text:
+            return
+        self.message.set("")
+        self.chat_draft.set("")
+        self._on_chat(text)
 
     def destroy(self) -> None:
         self._cancel_wait_tick()

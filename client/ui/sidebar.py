@@ -55,6 +55,7 @@ class SidebarNav(tk.Frame):
         items = [
             ("lobby", "Sảnh chờ", True),
             ("practice", "Luyện tập", True),
+            ("online", "Trực tuyến & Chat", True),
             ("leaderboard", "Bảng xếp hạng", True),
             ("profile", "Hồ sơ", role is Role.PLAYER),
             ("history", "Lịch sử", role is Role.PLAYER),

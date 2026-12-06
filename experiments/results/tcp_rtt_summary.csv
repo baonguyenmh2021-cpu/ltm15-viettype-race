@@ -1,0 +1,4 @@
+clients,requests_per_client,total_requests,total_seconds,throughput_rps,min_ms,mean_ms,p95_ms,max_ms
+1,15,15,0.3173,47.28,20.747,21.024,21.21,21.509
+2,15,30,0.3229,92.9,20.598,21.146,22.183,22.799
+4,15,60,0.3273,183.33,20.473,21.195,22.385,22.757
