@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from uuid import uuid4
 
-from common.enums import ActivityState, ConnectionState, Role
+from common.enums import ActivityState, ConnectionState, PARTICIPANT_ROLES, Role
 from common.error_codes import ErrorCode
 from common.validators import NICKNAME, canonical_name
 from server.application.authorization import AuthorizationSnapshot
@@ -60,6 +60,39 @@ class SessionRegistry:
         entry = self._connections.get(connection_id)
         if entry is not None and entry.authorization.connection_state is ConnectionState.AUTHENTICATED:
             self._connections[connection_id] = replace(entry, display_name=display_name)
+
+    def active_participants(self) -> tuple[tuple[str, str, str, Role], ...]:
+        """Return (connection_id, session_id, display_name, role) for active participants."""
+        self._assert_owner()
+        participants: list[tuple[str, str, str, Role]] = []
+        for connection_id, entry in self._connections.items():
+            auth = entry.authorization
+            if (
+                auth.connection_state is ConnectionState.AUTHENTICATED
+                and auth.session_id is not None
+                and auth.role in PARTICIPANT_ROLES
+            ):
+                participants.append((
+                    connection_id,
+                    auth.session_id,
+                    entry.display_name or "",
+                    auth.role,
+                ))
+        return tuple(participants)
+
+    def find_participant_session(self, session_id: str) -> tuple[str, str, Role] | None:
+        """Look up (connection_id, display_name, role) for an active participant session."""
+        self._assert_owner()
+        connection_id = self._by_session.get(session_id)
+        if connection_id is None:
+            return None
+        entry = self._connections.get(connection_id)
+        if entry is None:
+            return None
+        auth = entry.authorization
+        if auth.connection_state is not ConnectionState.AUTHENTICATED or auth.role not in PARTICIPANT_ROLES:
+            return None
+        return (connection_id, entry.display_name or "", auth.role)
 
     def account_id_for_session(self, session_id: str) -> int | None:
         self._assert_owner()

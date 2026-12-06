@@ -9,6 +9,10 @@ from tkinter import font, ttk
 
 from client.features.auth.controller import AuthController, AuthError, AuthIdentity
 from client.features.auth.view import AuthView
+from client.features.chat.controller import (
+    ChatController, ChatError, parse_online_users, parse_private_chat, parse_room_chat,
+)
+from client.features.chat.online_view import OnlineChatView
 from client.features.connection.controller import ConnectionController, ConnectionInfo
 from client.features.lobby.controller import (
     LobbyController, LobbyError, parse_race_progress, parse_race_result,
@@ -51,7 +55,9 @@ class ConnectionView:
         self._lobby_controller: LobbyController | None = None
         self._ranking_controller: RankingController | None = None
         self._practice_controller: PracticeController | None = None
+        self._chat_controller: ChatController | None = None
         self._practice_view: PracticeView | None = None
+        self._online_view: OnlineChatView | None = None
         self._leaderboard_view: LeaderboardView | None = None
         self._records_view: RecordsView | None = None
         self._history_view: HistoryView | None = None
@@ -270,6 +276,8 @@ class ConnectionView:
             self._lobby_view.set_busy(busy)
         if self._practice_view is not None:
             self._practice_view.set_busy(busy)
+        if self._online_view is not None:
+            self._online_view.set_busy(busy)
         if self._leaderboard_view is not None:
             self._leaderboard_view.set_busy(busy)
         if self._records_view is not None:
@@ -366,6 +374,7 @@ class ConnectionView:
         self._lobby_controller = LobbyController(session)
         self._ranking_controller = RankingController(session)
         self._practice_controller = PracticeController(session)
+        self._chat_controller = ChatController(session)
         self._workspace_frame = tk.Frame(self.root, bg=BACKGROUND)
         self._workspace_frame.grid_columnconfigure(0, weight=0)
         self._workspace_frame.grid_columnconfigure(1, weight=1)
@@ -380,6 +389,15 @@ class ConnectionView:
             on_disconnect=self._sidebar_disconnect,
         )
         self._sidebar.grid(row=0, column=0, sticky="ns", padx=(0, 16))
+        self._online_view = OnlineChatView(
+            self._workspace_frame,
+            self._chat_controller,
+            identity_id=identity.session_id,
+            font_family=self._family,
+            submit=self._submit,
+            on_login_screen=self._show_login_again,
+            on_leave=self._leave_auth,
+        )
         self._lobby_view = LobbyView(
             self._workspace_frame, self._lobby_controller, display_name=identity.display_name,
             font_family=self._family, submit=self._submit, logout=self._auth_view.controller.logout,
@@ -415,6 +433,8 @@ class ConnectionView:
                     on_active_changed=self._on_practice_active_changed,
                 )
             return self._practice_view
+        if tab_key == "online":
+            return self._online_view
         if tab_key == "leaderboard":
             if self._leaderboard_view is None:
                 self._leaderboard_view = LeaderboardView(
@@ -472,8 +492,8 @@ class ConnectionView:
         if target is None:
             return
         for view in (
-            self._lobby_view, self._practice_view, self._leaderboard_view, self._records_view,
-            self._history_view, self._profile_view,
+            self._lobby_view, self._practice_view, self._online_view,
+            self._leaderboard_view, self._records_view, self._history_view, self._profile_view,
         ):
             if view is not None and view is not target:
                 view.grid_remove()
@@ -524,13 +544,16 @@ class ConnectionView:
             self._room_view.destroy()
             self._room_view = None
         for attr in (
-            "_lobby_view", "_practice_view", "_leaderboard_view", "_records_view",
+            "_lobby_view", "_practice_view", "_online_view", "_leaderboard_view", "_records_view",
             "_history_view", "_profile_view", "_sidebar", "_workspace_frame",
         ):
             widget = getattr(self, attr)
             if widget is not None:
                 widget.destroy()
                 setattr(self, attr, None)
+        if self._chat_controller is not None:
+            self._chat_controller.close()
+            self._chat_controller = None
         self._lobby_controller = None
         self._ranking_controller = None
         self._practice_controller = None
@@ -548,8 +571,26 @@ class ConnectionView:
             on_leave=self._leave_room,
             on_ready=self._toggle_ready,
             on_difficulty=self._change_difficulty,
+            on_chat=self._send_room_chat,
         )
         self._room_view.grid(row=1, column=0, sticky="nsew", padx=44, pady=22)
+
+    def _send_room_chat(self, content: str) -> None:
+        controller, view = self._chat_controller, self._room_view
+        if controller is None or view is None or self._task is not None:
+            return
+        room_id = view.room_id
+
+        def on_sent(_: None) -> None:
+            self._drain_chat_events()
+
+        def on_err(error: Exception) -> None:
+            if isinstance(error, ConnectionError):
+                self._disconnect(str(error), ERROR)
+            elif isinstance(error, ChatError):
+                view.message.set(str(error))
+
+        self._submit(lambda: controller.send_room_chat(room_id, content), on_sent, on_error=on_err)
 
     def _leave_room(self) -> None:
         controller = self._lobby_controller
@@ -676,8 +717,8 @@ class ConnectionView:
             self._workspace_frame.grid()
         if self._lobby_view is not None:
             for view in (
-                self._practice_view, self._leaderboard_view, self._records_view,
-                self._history_view, self._profile_view,
+                self._practice_view, self._online_view, self._leaderboard_view,
+                self._records_view, self._history_view, self._profile_view,
             ):
                 if view is not None:
                     view.grid_remove()
@@ -843,7 +884,35 @@ class ConnectionView:
                 self._drain_room_events()
             except ConnectionError as error:
                 self._room_action_failed(error)
+        if self._task is None and self._chat_controller is not None:
+            self._drain_chat_events()
         self.root.after(75, self._tick)
+
+    def _drain_chat_events(self) -> None:
+        controller = self._chat_controller
+        if controller is None:
+            return
+        try:
+            events = controller.poll_events()
+        except ConnectionError as error:
+            self._disconnect(str(error), ERROR)
+            return
+        for event in events:
+            if event.command is ServerMessage.ONLINE_UPDATE and self._online_view is not None:
+                self._online_view.apply_online_users(parse_online_users(event.payload))
+            elif event.command is ServerMessage.CHAT_MESSAGE and self._room_view is not None:
+                msg = parse_room_chat(event.payload)
+                if msg.room_id == self._room_view.room_id:
+                    is_self = self._identity is not None and msg.sender_id == self._identity.session_id
+                    self._room_view.append_chat(msg.sender_name, msg.content, msg.sent_at, is_self=is_self)
+            elif event.command is ServerMessage.PRIVATE_MESSAGE and self._online_view is not None:
+                msg = parse_private_chat(event.payload)
+                self._online_view.receive_private_message(msg)
+                if self._active_tab != "online" and self._result is not None:
+                    self._set_status(
+                        f"Tin nhắn riêng mới từ {msg.sender_name}: {msg.content[:40]}",
+                        BLUE,
+                    )
 
     def close(self) -> None:
         if self._closing_task is None:
