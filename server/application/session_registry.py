@@ -94,6 +94,27 @@ class SessionRegistry:
             return None
         return (connection_id, entry.display_name or "", auth.role)
 
+    def connection_for_player(self, player_id: int) -> str | None:
+        """Return active connection_id for an authenticated player_id, if any."""
+        self._assert_owner()
+        for connection_id, entry in self._connections.items():
+            if (
+                entry.player_id == player_id
+                and entry.authorization.connection_state is ConnectionState.AUTHENTICATED
+            ):
+                return connection_id
+        return None
+
+    def stats_snapshot(self) -> tuple[int, int]:
+        """Return (connected_clients, authenticated_sessions)."""
+        self._assert_owner()
+        total = len(self._connections)
+        authed = sum(
+            1 for entry in self._connections.values()
+            if entry.authorization.connection_state is ConnectionState.AUTHENTICATED
+        )
+        return (total, authed)
+
     def account_id_for_session(self, session_id: str) -> int | None:
         self._assert_owner()
         connection_id = self._by_session.get(session_id)

@@ -136,7 +136,7 @@ class AuthView(tk.Frame):
         username.focus_set()
 
     def _show_identity(self, identity: AuthIdentity) -> None:
-        if identity.role in (Role.GUEST, Role.PLAYER):
+        if identity.role in (Role.GUEST, Role.PLAYER, Role.ADMIN):
             self._on_authenticated(identity)
             return
         self._page("Đã xác thực", f"{_ROLE_NAMES[identity.role]} · {identity.display_name}")

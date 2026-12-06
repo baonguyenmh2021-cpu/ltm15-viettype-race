@@ -102,6 +102,83 @@ class AccountRepository:
             ).fetchone()
         return row is not None
 
+    def list_accounts(self, *, page: int, page_size: int) -> dict[str, object]:
+        """Return paginated account list ordered by account_id."""
+        offset = (page - 1) * page_size
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT account_id, username, display_name, role, status, created_at,
+                       COUNT(*) OVER () AS total
+                FROM accounts
+                ORDER BY account_id ASC
+                LIMIT %s OFFSET %s
+                """,
+                (page_size, offset),
+            ).fetchall()
+            if rows:
+                total = int(rows[0][6])
+            else:
+                total = int(connection.execute("SELECT COUNT(*) FROM accounts").fetchone()[0])
+        entries = [
+            {
+                "player_id": int(row[0]),
+                "username": row[1],
+                "display_name": row[2],
+                "role": row[3],
+                "status": row[4],
+                "created_at": row[5].astimezone(UTC).isoformat().replace("+00:00", "Z"),
+            }
+            for row in rows
+        ]
+        return {
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "entries": entries,
+        }
+
+    def set_account_status(self, account_id: int, status: str) -> dict[str, object] | None:
+        """Update an account's ACTIVE/LOCKED status and return the updated summary."""
+        now = datetime.now(UTC)
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                UPDATE accounts
+                SET status = %s, updated_at = %s
+                WHERE account_id = %s
+                RETURNING account_id, username, display_name, role, status, created_at
+                """,
+                (status, now, account_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "player_id": int(row[0]),
+            "username": row[1],
+            "display_name": row[2],
+            "role": row[3],
+            "status": row[4],
+            "created_at": row[5].astimezone(UTC).isoformat().replace("+00:00", "Z"),
+        }
+
+    def account_stats(self) -> dict[str, int]:
+        """Return aggregate account counts for admin reporting."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT COUNT(*),
+                       COUNT(*) FILTER (WHERE role = 'PLAYER' AND status = 'ACTIVE'),
+                       COUNT(*) FILTER (WHERE status = 'LOCKED')
+                FROM accounts
+                """
+            ).fetchone()
+        return {
+            "total_accounts": int(row[0]),
+            "active_players": int(row[1]),
+            "locked_accounts": int(row[2]),
+        }
+
     def find_credentials(self, username: str) -> AccountCredentials | None:
         """Fetch the stored credentials for a canonical username."""
         with self._connection() as connection:
@@ -207,3 +284,80 @@ class AccountRepository:
                 (password_hash, password_salt, password_iterations, now, account_id),
             ).fetchone()
         return row is not None
+
+    def list_accounts(self, *, page: int, page_size: int) -> dict[str, object]:
+        """Return paginated account list ordered by account_id."""
+        offset = (page - 1) * page_size
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT account_id, username, display_name, role, status, created_at,
+                       COUNT(*) OVER () AS total
+                FROM accounts
+                ORDER BY account_id ASC
+                LIMIT %s OFFSET %s
+                """,
+                (page_size, offset),
+            ).fetchall()
+            if rows:
+                total = int(rows[0][6])
+            else:
+                total = int(connection.execute("SELECT COUNT(*) FROM accounts").fetchone()[0])
+        entries = [
+            {
+                "player_id": int(row[0]),
+                "username": row[1],
+                "display_name": row[2],
+                "role": row[3],
+                "status": row[4],
+                "created_at": row[5].astimezone(UTC).isoformat().replace("+00:00", "Z"),
+            }
+            for row in rows
+        ]
+        return {
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "entries": entries,
+        }
+
+    def set_account_status(self, account_id: int, status: str) -> dict[str, object] | None:
+        """Update an account's ACTIVE/LOCKED status and return the updated summary."""
+        now = datetime.now(UTC)
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                UPDATE accounts
+                SET status = %s, updated_at = %s
+                WHERE account_id = %s
+                RETURNING account_id, username, display_name, role, status, created_at
+                """,
+                (status, now, account_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "player_id": int(row[0]),
+            "username": row[1],
+            "display_name": row[2],
+            "role": row[3],
+            "status": row[4],
+            "created_at": row[5].astimezone(UTC).isoformat().replace("+00:00", "Z"),
+        }
+
+    def account_stats(self) -> dict[str, int]:
+        """Return aggregate account counts for admin reporting."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT COUNT(*),
+                       COUNT(*) FILTER (WHERE role = 'PLAYER' AND status = 'ACTIVE'),
+                       COUNT(*) FILTER (WHERE status = 'LOCKED')
+                FROM accounts
+                """
+            ).fetchone()
+        return {
+            "total_accounts": int(row[0]),
+            "active_players": int(row[1]),
+            "locked_accounts": int(row[2]),
+        }
