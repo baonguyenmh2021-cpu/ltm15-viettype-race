@@ -1,4 +1,4 @@
-"""Client controller for LIST_ONLINE, CHAT_ROOM, CHAT_PRIVATE, and live chat/online events."""
+"""Client controller for LIST_ONLINE, CHAT_ROOM, CHAT_PRIVATE, CHAT_GLOBAL, and live chat events."""
 
 from dataclasses import dataclass
 import queue
@@ -18,6 +18,7 @@ _COMM_EVENTS = frozenset({
     ServerMessage.ONLINE_UPDATE,
     ServerMessage.CHAT_MESSAGE,
     ServerMessage.PRIVATE_MESSAGE,
+    ServerMessage.GLOBAL_MESSAGE,
 })
 
 _CHAT_ERRORS = {
@@ -65,6 +66,14 @@ class PrivateChatMessage:
     sent_at: str
 
 
+@dataclass(frozen=True, slots=True)
+class GlobalChatMessage:
+    sender_id: str
+    sender_name: str
+    content: str
+    sent_at: str
+
+
 def parse_online_users(payload: dict[str, object]) -> tuple[OnlineUser, ...]:
     return tuple(
         OnlineUser(
@@ -97,6 +106,15 @@ def parse_private_chat(payload: dict[str, object]) -> PrivateChatMessage:
     )
 
 
+def parse_global_chat(payload: dict[str, object]) -> GlobalChatMessage:
+    return GlobalChatMessage(
+        sender_id=payload["sender_id"],
+        sender_name=payload["sender_name"],
+        content=payload["content"],
+        sent_at=payload["sent_at"],
+    )
+
+
 class ChatController:
     """Manage online presence and room/private chat without dropping pushed events."""
 
@@ -114,20 +132,21 @@ class ChatController:
         data = self._request(ClientCommand.LIST_ONLINE, {})
         return parse_online_users(data)
 
-    def send_room_chat(self, room_id: str, content: str) -> None:
+    @staticmethod
+    def _clean_chat_content(content: str) -> str:
         cleaned = content.strip()
         if not cleaned:
             raise ChatError("Nhập nội dung tin nhắn trước khi gửi.", code=ErrorCode.EMPTY_MESSAGE)
         if len(cleaned) > MAX_CHAT_LENGTH:
             raise ChatError(f"Tin nhắn tối đa {MAX_CHAT_LENGTH} ký tự.", code=ErrorCode.CHAT_TOO_LONG)
+        return cleaned
+
+    def send_room_chat(self, room_id: str, content: str) -> None:
+        cleaned = self._clean_chat_content(content)
         self._request(ClientCommand.CHAT_ROOM, {"room_id": room_id, "content": cleaned})
 
     def send_private_chat(self, recipient_id: str, content: str) -> PrivateChatMessage:
-        cleaned = content.strip()
-        if not cleaned:
-            raise ChatError("Nhập nội dung tin nhắn trước khi gửi.", code=ErrorCode.EMPTY_MESSAGE)
-        if len(cleaned) > MAX_CHAT_LENGTH:
-            raise ChatError(f"Tin nhắn tối đa {MAX_CHAT_LENGTH} ký tự.", code=ErrorCode.CHAT_TOO_LONG)
+        cleaned = self._clean_chat_content(content)
         data = self._request(
             ClientCommand.CHAT_PRIVATE,
             {"recipient_id": recipient_id, "content": cleaned},
@@ -136,6 +155,16 @@ class ChatController:
             sender_id="self",
             sender_name="Bạn",
             recipient_id=data["recipient_id"],
+            content=data["content"],
+            sent_at=data["sent_at"],
+        )
+
+    def send_global_chat(self, content: str) -> GlobalChatMessage:
+        cleaned = self._clean_chat_content(content)
+        data = self._request(ClientCommand.CHAT_GLOBAL, {"content": cleaned})
+        return GlobalChatMessage(
+            sender_id="self",
+            sender_name="Bạn",
             content=data["content"],
             sent_at=data["sent_at"],
         )

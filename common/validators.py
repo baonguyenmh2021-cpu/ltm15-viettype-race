@@ -515,6 +515,10 @@ _CLIENT_SCHEMAS: Final[dict[ClientCommand, Schema]] = {
         "content": CHAT_CONTENT,
     }),
 
+    ClientCommand.CHAT_GLOBAL: request_schema({
+        "content": CHAT_CONTENT,
+    }),
+
     # History and ranking
     ClientCommand.GET_HISTORY: paginated_schema(
         optional={"status": RESULT_STATUS}

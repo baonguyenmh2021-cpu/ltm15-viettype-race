@@ -117,7 +117,7 @@ def _build_policies() -> Mapping[C, CommandPolicy]:
         (_PLAYER, (C.GET_PROFILE, C.CHANGE_PASSWORD, C.GET_HISTORY, C.GET_RACE_DETAIL,
                    C.GET_RECORDS, C.GET_PERFORMANCE, C.GET_PRACTICE_HISTORY)),
         (CommandPolicy(_AUTHENTICATED, frozenset({R.PLAYER}), frozenset({A.LOBBY})), (C.UPDATE_PROFILE,)),
-        (_PARTICIPANT, (C.LIST_ONLINE, C.LIST_ROOMS, C.CHAT_PRIVATE)),
+        (_PARTICIPANT, (C.LIST_ONLINE, C.LIST_ROOMS, C.CHAT_PRIVATE, C.CHAT_GLOBAL)),
         (_LOBBY, (C.CREATE, C.JOIN, C.PRACTICE_START)),
         (_ROOM, (C.LEAVE, C.GET_ROOM, C.SET_DIFFICULTY, C.READY, C.UNREADY,
                  C.REPLAY, C.PROGRESS, C.FINISH, C.GET_RESULT, C.CHAT_ROOM)),
@@ -243,6 +243,10 @@ class AuthorizationService:
             permitted = (Q.PRACTICING,) if command is C.PRACTICE_FINISH else (Q.COUNTDOWN, Q.PRACTICING)
             if snapshot.practice_state not in permitted:
                 _reject(E.INVALID_STATE)
+
+        if command is C.CHAT_GLOBAL:
+            if not _chat_available(snapshot):
+                _reject(E.CHAT_DISABLED)
 
         if command is C.CHAT_PRIVATE:
             if not _chat_available(snapshot):

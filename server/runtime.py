@@ -157,6 +157,7 @@ class ServerRuntime:
         self._pending_finish_effect: FinishEffect | None = None
         self._pending_chat_room: tuple[str, dict[str, object]] | None = None
         self._pending_chat_private: tuple[str, dict[str, object]] | None = None
+        self._pending_chat_global: dict[str, object] | None = None
         self._online_exclude_conn: str | None = None
 
         handlers = {
@@ -269,6 +270,7 @@ class ServerRuntime:
                 ClientCommand.LIST_ONLINE: self._list_online,
                 ClientCommand.CHAT_ROOM: self._chat_room,
                 ClientCommand.CHAT_PRIVATE: self._chat_private,
+                ClientCommand.CHAT_GLOBAL: self._chat_global,
                 ClientCommand.PRACTICE_START: self._practice_start,
                 ClientCommand.PRACTICE_FINISH: self._practice_finish,
                 ClientCommand.PRACTICE_CANCEL: self._practice_cancel,
@@ -399,6 +401,10 @@ class ServerRuntime:
             target_conn, payload = self._pending_chat_private
             self._pending_chat_private = None
             self._publisher.publish_unicast(target_conn, ServerMessage.PRIVATE_MESSAGE, payload)
+        elif command is ClientCommand.CHAT_GLOBAL and self._pending_chat_global is not None:
+            payload = self._pending_chat_global
+            self._pending_chat_global = None
+            self._publisher.publish_global(ServerMessage.GLOBAL_MESSAGE, payload)
 
         if command in (
             ClientCommand.GUEST,
@@ -502,6 +508,24 @@ class ServerRuntime:
             "content": content,
             "sent_at": sent_at,
         })
+
+    def _chat_global(self, context: CommandContext) -> CommandOutcome:
+        sender = self._sessions.lookup_connection(context.connection_id)
+        sender_name = self._sessions.display_name(context.connection_id)
+        if sender is None or sender.session_id is None or sender_name is None:
+            raise CommandRejected(ErrorCode.UNAUTHENTICATED)
+        content = str(context.payload.body["content"]).strip()
+        if not content:
+            raise CommandRejected(ErrorCode.EMPTY_MESSAGE)
+        sent_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        payload: dict[str, object] = {
+            "sender_id": sender.session_id,
+            "sender_name": sender_name,
+            "content": content,
+            "sent_at": sent_at,
+        }
+        self._pending_chat_global = payload
+        return CommandOutcome.ok(dict(payload))
 
     def _online_payload(self) -> dict[str, object]:
         users = []

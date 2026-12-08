@@ -48,9 +48,10 @@ class ClientCommand(StrEnum):
     FINISH = "FINISH"
     GET_RESULT = "GET_RESULT"
 
-    # Communication (C-24 - C-25)
+    # Communication (C-24 - C-25, plus C-43 global chat)
     CHAT_ROOM = "CHAT_ROOM"
     CHAT_PRIVATE = "CHAT_PRIVATE"
+    CHAT_GLOBAL = "CHAT_GLOBAL"
 
     # History and ranking (C-26 - C-30)
     GET_HISTORY = "GET_HISTORY"
@@ -107,9 +108,10 @@ class ServerMessage(StrEnum):
     RACE_CANCELLED = "RACE_CANCELLED"
     SAVE_STATUS = "SAVE_STATUS"
 
-    # Communication events (S-17 - S-18)
+    # Communication events (S-17 - S-18, plus S-23 global chat)
     CHAT_MESSAGE = "CHAT_MESSAGE"
     PRIVATE_MESSAGE = "PRIVATE_MESSAGE"
+    GLOBAL_MESSAGE = "GLOBAL_MESSAGE"
 
     # Solo practice events (S-19 - S-22)
     PRACTICE_TEXT = "PRACTICE_TEXT"

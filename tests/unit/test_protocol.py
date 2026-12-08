@@ -25,6 +25,7 @@ SERVER_EXAMPLES = [
     ('SAVE_STATUS', {'race_id': 'R001', 'status': 'SAVED'}),
     ('CHAT_MESSAGE', {'room_id': 'VN0001', 'sender': {'id': 'S001', 'name': 'An'}, 'content': 'Chào', 'sent_at': '2026-11-30T02:00:00Z'}),
     ('PRIVATE_MESSAGE', {'sender': {'id': 'S001', 'name': 'An'}, 'content': 'Chào', 'sent_at': '2026-11-30T02:00:00Z'}),
+    ('GLOBAL_MESSAGE', {'sender_id': 'S001', 'sender_name': 'An', 'content': 'Chào cả nhà', 'sent_at': '2026-11-30T02:00:00Z'}),
     ('PRACTICE_TEXT', {'practice_id': 'P001', 'text_version_id': 'TXT001-V1', 'content': '<đoạn văn>', 'char_count': 50}),
     ('PRACTICE_COUNTDOWN', {'practice_id': 'P001', 'seconds': 3}),
     ('PRACTICE_GO', {'practice_id': 'P001', 'time_limit': 180}),

@@ -8,6 +8,7 @@ import unittest
 from client.features.chat.controller import (
     ChatController,
     ChatError,
+    GlobalChatMessage,
     OnlineUser,
     PrivateChatMessage,
 )
@@ -95,10 +96,28 @@ class TestChatController(unittest.TestCase):
         polled = controller.poll_events()
         self.assertEqual(polled, (event,))
 
+        with self.assertRaises(ChatError) as empty_global:
+            controller.send_global_chat("   ")
+        self.assertEqual(empty_global.exception.code, ErrorCode.EMPTY_MESSAGE)
+
+        global_session = _FakeChatSession(
+            RequestStatus.OK,
+            data={
+                "sender_id": "s1",
+                "sender_name": "An",
+                "content": "Chào mọi người",
+                "sent_at": "2026-12-06T17:05:00Z",
+            },
+        )
+        sent_global = ChatController(global_session).send_global_chat("  Chào mọi người  ")  # type: ignore[arg-type]
+        self.assertEqual(sent_global.content, "Chào mọi người")
+        self.assertEqual(global_session.sent, [(ClientCommand.CHAT_GLOBAL, {"content": "Chào mọi người"})])
+
 
 class _StubChatController:
     def __init__(self) -> None:
         self.sent_private: list[tuple[str, str]] = []
+        self.sent_global: list[str] = []
 
     def list_online(self) -> tuple[OnlineUser, ...]:
         return (
@@ -109,6 +128,10 @@ class _StubChatController:
     def send_private_chat(self, recipient_id: str, content: str) -> PrivateChatMessage:
         self.sent_private.append((recipient_id, content))
         return PrivateChatMessage("s1", "Bạn", recipient_id, content, "2026-12-06T17:00:00Z")
+
+    def send_global_chat(self, content: str) -> GlobalChatMessage:
+        self.sent_global.append(content)
+        return GlobalChatMessage("s1", "Bạn", content, "2026-12-06T17:00:00Z")
 
 
 class TestChatViews(unittest.TestCase):
@@ -140,8 +163,26 @@ class TestChatViews(unittest.TestCase):
         view.refresh()
         self.assertEqual(len(view.user_table.get_children()), 2)
 
+        # Global Chat is active by default and ready to send immediately.
+        self.assertIn("Kênh chat chung", view.peer_header_var.get())
+        self.assertEqual(str(view.chat_entry.cget("state")), "normal")
+        view.draft_var.set("Alo cả nhà!")
+        view.send_button.invoke()
+        self.assertEqual(stub.sent_global, ["Alo cả nhà!"])
+        self.assertIn("Alo cả nhà!", view.chat_log.get("1.0", "end"))
+
+        # DM received while on Global Chat adds unread badge without hijacking channel.
+        view.receive_private_message(
+            PrivateChatMessage("s2", "Bình", "s1", "Nhắn trước nè", "2026-12-06T17:00:30Z"),
+        )
+        self.assertIn("Kênh chat chung", view.peer_header_var.get())
+        self.assertIn("(1 mới)", view.user_table.item("s2", "values")[0])
+
+        # Selecting peer switches to DM and clears unread indicator.
         view.user_table.selection_set("s2")
         view._on_peer_selected(None)  # type: ignore[arg-type]
+        self.assertEqual(view.user_table.item("s2", "values")[0], "Bình")
+        self.assertIn("Nhắn trước nè", view.chat_log.get("1.0", "end"))
         view.draft_var.set("Xin chào Bình")
         view._send_private()
         self.assertEqual(stub.sent_private, [("s2", "Xin chào Bình")])
@@ -152,6 +193,16 @@ class TestChatViews(unittest.TestCase):
             PrivateChatMessage("s2", "Bình", "s1", "Chào lại nhé", "2026-12-06T17:01:00Z"),
         )
         self.assertIn("Chào lại nhé", view.chat_log.get("1.0", "end"))
+
+        # Receiving a global message while in DM marks global unread; clicking global switches back.
+        view.receive_global_message(
+            GlobalChatMessage("s2", "Bình", "Vào phòng 1 nhé", "2026-12-06T17:02:00Z"),
+        )
+        self.assertIn("1 mới", view.global_channel_button.cget("text"))
+        view.global_channel_button.invoke()
+        self.assertIn("Kênh chat chung", view.peer_header_var.get())
+        self.assertNotIn("mới", view.global_channel_button.cget("text"))
+        self.assertIn("Vào phòng 1 nhé", view.chat_log.get("1.0", "end"))
 
     def test_room_view_chat_append_and_submit(self) -> None:
         sent_room_chat: list[str] = []

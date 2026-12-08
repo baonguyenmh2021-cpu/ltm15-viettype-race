@@ -12,7 +12,8 @@ from client.features.admin.view import AdminView
 from client.features.auth.controller import AuthController, AuthError, AuthIdentity
 from client.features.auth.view import AuthView
 from client.features.chat.controller import (
-    ChatController, ChatError, parse_online_users, parse_private_chat, parse_room_chat,
+    ChatController, ChatError, parse_global_chat, parse_online_users, parse_private_chat,
+    parse_room_chat,
 )
 from client.features.chat.online_view import OnlineChatView
 from client.features.connection.controller import ConnectionController, ConnectionInfo
@@ -1088,14 +1089,23 @@ class ConnectionView:
                 if msg.room_id == self._room_view.room_id:
                     is_self = self._identity is not None and msg.sender_id == self._identity.session_id
                     self._room_view.append_chat(msg.sender_name, msg.content, msg.sent_at, is_self=is_self)
-            elif event.command is ServerMessage.PRIVATE_MESSAGE and self._online_view is not None:
-                msg = parse_private_chat(event.payload)
-                self._online_view.receive_private_message(msg)
-                if self._active_tab != "online" and self._result is not None:
-                    self._set_status(
-                        f"Tin nhắn riêng mới từ {msg.sender_name}: {msg.content[:40]}",
-                        BLUE,
-                    )
+            elif event.command in (ServerMessage.PRIVATE_MESSAGE, ServerMessage.GLOBAL_MESSAGE) and self._online_view is not None:
+                in_active_typing = (
+                    self._race_view is not None
+                    or (self._practice_view is not None and self._practice_view.is_active)
+                )
+                toast: str | None = None
+                if event.command is ServerMessage.PRIVATE_MESSAGE:
+                    msg = parse_private_chat(event.payload)
+                    self._online_view.receive_private_message(msg)
+                    toast = f"Tin nhắn riêng mới từ {msg.sender_name}: {msg.content[:40]}"
+                else:
+                    msg = parse_global_chat(event.payload)
+                    if self._identity is None or msg.sender_id != self._identity.session_id:
+                        self._online_view.receive_global_message(msg)
+                        toast = f"Chat chung ({msg.sender_name}): {msg.content[:40]}"
+                if toast and self._active_tab != "online" and not in_active_typing and self._result is not None:
+                    self._set_status(toast, BLUE)
 
     def close(self) -> None:
         if self._closing_task is None:

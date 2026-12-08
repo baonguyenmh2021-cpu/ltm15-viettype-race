@@ -57,7 +57,7 @@ class TestCommandDispatcher(unittest.TestCase):
                                  on_result=(lambda _result: None) if sink is None else sink)
 
     def test_route_coverage(self):  # CD01
-        self.assertEqual(len(COMMAND_ROUTES), 42)
+        self.assertEqual(len(COMMAND_ROUTES), 43)
         self.assertEqual(set(COMMAND_ROUTES), set(C))
         self.assertEqual(set(COMMAND_ROUTES.values()), set(ServiceRoute))
         self.assertTrue(all(type(key) is C for key in COMMAND_ROUTES))
@@ -71,7 +71,7 @@ class TestCommandDispatcher(unittest.TestCase):
             ServiceRoute.ROOM: "CREATE JOIN LEAVE GET_ROOM SET_DIFFICULTY READY UNREADY REPLAY",
             ServiceRoute.RACE: "FINISH GET_RESULT",
             ServiceRoute.PROGRESS: "PROGRESS",
-            ServiceRoute.CHAT: "CHAT_ROOM CHAT_PRIVATE",
+            ServiceRoute.CHAT: "CHAT_ROOM CHAT_PRIVATE CHAT_GLOBAL",
             ServiceRoute.RANKING: "GET_HISTORY GET_RACE_DETAIL GET_RECORDS GET_LEADERBOARD GET_PERFORMANCE",
             ServiceRoute.TEXT_ADMIN: "LIST_TEXTS GET_TEXT ADD_TEXT UPDATE_TEXT SET_TEXT_STATUS",
             ServiceRoute.STATISTICS: "GET_STATS",

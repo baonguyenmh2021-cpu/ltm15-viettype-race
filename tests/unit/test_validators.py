@@ -31,6 +31,7 @@ CLIENT_EXAMPLES = [
     ('GET_RESULT', {'req_id': 'q23', 'race_id': 'R001'}),
     ('CHAT_ROOM', {'req_id': 'q24', 'room_id': 'VN0001', 'content': 'Chào bạn'}),
     ('CHAT_PRIVATE', {'req_id': 'q25', 'recipient_id': 'S002', 'content': 'Chào bạn'}),
+    ('CHAT_GLOBAL', {'req_id': 'q43', 'content': 'Chào mọi người'}),
     ('GET_HISTORY', {'req_id': 'q26', 'page': 1, 'page_size': 20}),
     ('GET_RACE_DETAIL', {'req_id': 'q27', 'race_id': 'R001'}),
     ('GET_RECORDS', {'req_id': 'q28'}),
