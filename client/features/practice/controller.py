@@ -30,7 +30,7 @@ _PRACTICE_ERRORS = {
     ErrorCode.PRACTICE_NOT_FOUND: "Không tìm thấy phiên luyện tập.",
     ErrorCode.PRACTICE_ALREADY_FINISHED: "Lượt luyện tập này đã kết thúc.",
     ErrorCode.PRACTICE_TIMEOUT: "Đã hết thời gian luyện tập.",
-    ErrorCode.INVALID_FINISH_LENGTH: "Độ dài văn bản gửi lên chưa khớp.",
+    ErrorCode.INVALID_FINISH_LENGTH: "Nội dung chưa gõ tới từ cuối, dư từ hoặc vượt quá giới hạn độ dài.",
     ErrorCode.INVALID_DURATION: "Thời gian hoàn thành không hợp lệ.",
 }
 

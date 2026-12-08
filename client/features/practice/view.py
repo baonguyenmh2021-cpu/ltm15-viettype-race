@@ -11,7 +11,10 @@ from tkinter import ttk
 from client.features.practice.controller import (
     PracticeController, PracticeError, PracticeFinishResult, PracticeHistoryPage, PracticeStarted,
 )
-from client.features.race.typing_engine import TypingEngine, TypingSnapshot
+from client.features.race.typing_engine import (
+    TypingEngine, TypingSnapshot, describe_typing_feedback, format_initial_metrics,
+    format_typing_metrics, group_status_runs,
+)
 from client.ui.theme import (
     ERROR, MUTED, SUCCESS, configure_zebra_tags, get_palette, release_widget_refs,
     resolve_theme_color, theme_hook, theme_text_tag, theme_widget,
@@ -410,7 +413,9 @@ class PracticeView(tk.Frame):
             self.target_text.tag_remove("wrong", "1.0", "end")
             self.target_text.tag_add("pending", "1.0", "end-1c")
             self.target_text.configure(state="disabled")
-            self.metrics_var.set(f"Tạm tính: 0.0 WPM · 100.0% · 0/{self._typing.target_length}")
+            self.metrics_var.set(
+                format_initial_metrics(self._typing.target_words, self._typing.target_length),
+            )
             self.hint_var.set("Đang đếm ngược. Ô nhập sẽ tự mở khi có hiệu lệnh GO.")
             self._hint_label.configure(fg=get_palette().MUTED)
         elif event.command is ServerMessage.PRACTICE_COUNTDOWN:
@@ -428,7 +433,7 @@ class PracticeView(tk.Frame):
                 self._go_monotonic = now
                 self._deadline_monotonic = now + max(0, int(body["time_limit"]))
                 self.status_banner.set("GO! Bắt đầu gõ")
-                self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
+                self.hint_var.set("Đã mở khóa nhập liệu. Gõ tới từ cuối cùng và bấm Hoàn thành.")
                 self.refresh_theme()
                 self._sync_controls()
                 self.typing_input.focus_set()
@@ -468,25 +473,17 @@ class PracticeView(tk.Frame):
         snap = self._typing.evaluate(raw_typed, elapsed_seconds=elapsed)
         self._apply_target_tags(snap)
         self._can_finish = snap.can_finish
-        self.metrics_var.set(
-            f"Tạm tính: {snap.temp_wpm:.1f} WPM · {snap.temp_accuracy:.1f}%"
-            f" · {snap.typed_length}/{snap.target_length}"
-        )
+        self.metrics_var.set(format_typing_metrics(snap))
         p = get_palette()
-        if snap.typed_length > snap.target_length:
-            self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
-            self._hint_label.configure(fg=p.MUTED)
-            self._set_message(
-                f"Đã nhập dư {snap.typed_length - snap.target_length} ký tự. Hãy xóa bớt trước khi Hoàn thành.",
-                ERROR,
-            )
-        elif snap.can_finish:
-            self.hint_var.set("Đã gõ đủ ký tự! Bấm nút Hoàn thành (hoặc Ctrl+Enter) để xem kết quả.")
-            self._hint_label.configure(fg=p.SUCCESS)
-            self._set_message("")
+        hint_text, is_ready, warning = describe_typing_feedback(
+            snap,
+            ready_hint="Đã sẵn sàng nộp bài! Bấm nút Hoàn thành (hoặc Ctrl+Enter) để xem kết quả.",
+        )
+        self.hint_var.set(hint_text)
+        self._hint_label.configure(fg=p.SUCCESS if is_ready else p.MUTED)
+        if warning:
+            self._set_message(warning, ERROR)
         else:
-            self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
-            self._hint_label.configure(fg=p.MUTED)
             self._set_message("")
         self._sync_controls()
 
@@ -494,8 +491,8 @@ class PracticeView(tk.Frame):
         self.target_text.configure(state="normal")
         for tag in ("correct", "wrong", "pending"):
             self.target_text.tag_remove(tag, "1.0", "end")
-        for index, status in enumerate(snap.statuses):
-            self.target_text.tag_add(status, f"1.0 + {index} chars", f"1.0 + {index + 1} chars")
+        for status, start, end in group_status_runs(snap.statuses):
+            self.target_text.tag_add(status, f"1.0 + {start} chars", f"1.0 + {end} chars")
         self.target_text.configure(state="disabled")
 
     def _submit_finish(self) -> None:

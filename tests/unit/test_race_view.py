@@ -166,6 +166,56 @@ class TestRaceView(unittest.TestCase):
         view_bottom = view.winfo_rooty() + view.winfo_height()
         self.assertLessEqual(btn_bottom, view_bottom)
 
+    def test_extra_char_in_earlier_word_allows_finish_and_keeps_later_words_correct(self) -> None:
+        text = "Tiếng Việt có dấu đẹp lắm."
+        snapshot = RoomSnapshot(
+            room_id="r1",
+            state=RoomState.COUNTDOWN,
+            members=(RoomMember("s1", "An", True), RoomMember("s2", "Bình", True)),
+            host_id="s1",
+            capacity=4,
+            difficulty=Difficulty.EASY,
+            room_name="Phòng từ",
+        )
+        finish_sent: list[tuple[str, str]] = []
+        view = RaceView(
+            self.root,
+            room_snapshot=snapshot,
+            race_id="race2",
+            text_content=text,
+            char_count=len(text),
+            identity_id="s1",
+            font_family="TkDefaultFont",
+            on_leave=lambda: None,
+            on_finish=lambda rid, content: finish_sent.append((rid, content)),
+        )
+        self.addCleanup(view.destroy)
+        view.set_go(180)
+
+        typed = "Tiếngg  Việt có dấu đẹp lắm."
+        view.typing_input.insert("1.0", typed)
+        view._evaluate_input()
+        self.assertEqual(view.message.get(), "")
+        self.assertEqual(str(view.finish_button.cget("state")), "normal")
+        self.assertIn("6/6 từ", view.metrics_var.get())
+        self.assertEqual(
+            tuple(str(idx) for idx in view.target_text.tag_ranges("correct")),
+            ("1.0", f"1.{len(text)}"),
+        )
+
+        # Typing an extra word triggers extra-word warning and disables Finish.
+        view.typing_input.insert("end", " thêm")
+        view._evaluate_input()
+        self.assertEqual(str(view.finish_button.cget("state")), "disabled")
+        self.assertIn("dư 1 từ", view.message.get())
+
+        # Remove extra word and submit.
+        view.typing_input.delete("1.0", "end")
+        view.typing_input.insert("1.0", typed)
+        view._evaluate_input()
+        view.finish_button.invoke()
+        self.assertEqual(finish_sent, [("race2", typed)])
+
 
 if __name__ == "__main__":
     unittest.main()

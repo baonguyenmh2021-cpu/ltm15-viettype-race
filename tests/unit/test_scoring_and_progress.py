@@ -7,7 +7,9 @@ from client.features.race.typing_engine import TypingEngine
 from client.network.progress_limiter import ProgressLimiter
 from common.enums import Difficulty, ParticipantState, RaceState
 from common.error_codes import ErrorCode
-from common.text_utils import count_correct_chars, evaluate_characters, normalize_nfc
+from common.text_utils import (
+    count_correct_chars, evaluate_characters, evaluate_typing_state, normalize_nfc,
+)
 from server.application.command_dispatcher import CommandRejected
 from server.business.race.models import RaceParticipant, RaceSession, TextPassage
 from server.business.race.progress_service import ProgressService
@@ -54,6 +56,77 @@ class TestScoringAndProgress(unittest.TestCase):
         snap2 = engine.evaluate("Xin chào Việt Nam", elapsed_seconds=6.0)
         self.assertTrue(snap2.can_finish)
         self.assertEqual(snap2.correct_chars, engine.target_length)
+
+    def test_word_aligned_missing_extra_chars_and_spaces_preserve_later_words(self) -> None:
+        target = "Tiếng Việt có dấu"
+        # Missing char + double space + extra char inside words, mixed in NFD form.
+        typed_nfd = unicodedata.normalize("NFD", "Tieng  Viêệt có dâu")
+        statuses, correct, typed_len, target_len = evaluate_characters(target, typed_nfd)
+        self.assertEqual(count_correct_chars(target, typed_nfd), correct)
+        self.assertEqual((correct, typed_len, target_len), (15, 19, 17))
+        self.assertGreaterEqual(correct, 0)
+        self.assertLessEqual(correct, target_len)
+        self.assertEqual(statuses[2], "wrong")
+        self.assertEqual(statuses[15], "wrong")
+        self.assertTrue(all(statuses[i] == "correct" for i in (0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16)))
+
+        # Consecutive spaces only: 0 cascading errors, exact chars matched, accuracy penalized by max length.
+        spaced_typed = "Tiếng   Việt    có dấu"
+        state = evaluate_typing_state(target, spaced_typed)
+        self.assertTrue(state.can_finish)
+        self.assertIsNone(state.finish_issue)
+        self.assertEqual(state.correct_chars, 17)
+        res_spaced = ScoringEngine.calculate(target, spaced_typed, 30_000_000_000)
+        self.assertEqual(res_spaced.correct_chars, 17)
+        self.assertEqual(res_spaced.accuracy, round((100.0 * 17) / len(spaced_typed), 2))
+
+        # Extra char in an earlier word allows finish and lowers provisional & final accuracy fairly.
+        engine = TypingEngine(target)
+        snap_extra = engine.evaluate("Tiếngg Việt có dấu", elapsed_seconds=6.0)
+        self.assertTrue(snap_extra.can_finish)
+        self.assertIsNone(snap_extra.finish_issue)
+        self.assertEqual(snap_extra.correct_chars, 17)
+        self.assertEqual(snap_extra.temp_accuracy, round((100.0 * 17) / 18, 1))
+        res_extra = ScoringEngine.calculate(target, "Tiếngg Việt có dấu", 30_000_000_000)
+        self.assertEqual(res_extra.accuracy, round((100.0 * 17) / 18, 2))
+
+        # Missing char in an earlier word also submits cleanly.
+        res_missing = ScoringEngine.calculate("Buổi sáng trên phố", "Bui sáng trên phố", 30_000_000_000)
+        self.assertEqual(res_missing.correct_chars, 17)
+        self.assertEqual(res_missing.accuracy, round((100.0 * 17) / 18, 2))
+
+    def test_typing_in_progress_marks_untyped_tail_pending(self) -> None:
+        engine = TypingEngine("Xin chào Việt Nam")
+        snap_mid = engine.evaluate("Xin ch", elapsed_seconds=3.0)
+        self.assertFalse(snap_mid.can_finish)
+        self.assertEqual(snap_mid.finish_issue, "MISSING_WORDS")
+        self.assertEqual(snap_mid.statuses[:6], ("correct",) * 6)
+        self.assertEqual(snap_mid.statuses[6:], ("pending",) * 11)
+
+        snap_last = engine.evaluate("Xin chà Việt Na", elapsed_seconds=5.0)
+        self.assertFalse(snap_last.can_finish)
+        self.assertEqual(snap_last.finish_issue, "INCOMPLETE_LAST_WORD")
+        self.assertEqual(snap_last.statuses[7], "wrong")
+        self.assertEqual(snap_last.statuses[9:13], ("correct",) * 4)
+        self.assertEqual(snap_last.statuses[14:16], ("correct", "correct"))
+        self.assertEqual(snap_last.statuses[16], "pending")
+
+    def test_finish_rejects_empty_missing_extra_words_too_short_and_too_long(self) -> None:
+        target = "Tiếng Việt có dấu đẹp lắm mỗi ngày"
+        invalid_inputs = [
+            "",
+            "Tiếng Việt có",
+            f"{target} thêm",
+            "Tiếng Việt có dấu đẹp lắm mỗi ngà",
+            "Tiếng Việt có dấu đẹp lắm mỗi n ",
+            "a a a a a a a ngày",
+            f"{target}{'x' * 100}",
+        ]
+        for bad in invalid_inputs:
+            with self.subTest(bad=bad):
+                with self.assertRaises(CommandRejected) as ctx:
+                    ScoringEngine.calculate(target, bad, 10_000_000_000)
+                self.assertEqual(ctx.exception.code, ErrorCode.INVALID_FINISH_LENGTH)
 
     def test_progress_service_caps_at_five_per_second_and_builds_snapshot(self) -> None:
         text = TextPassage(

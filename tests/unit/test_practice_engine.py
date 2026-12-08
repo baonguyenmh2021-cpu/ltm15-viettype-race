@@ -106,6 +106,41 @@ class TestPracticeEngine(unittest.TestCase):
         self.assertEqual(s2.state, PracticeState.EXPIRED)
         self.assertIsNone(engine.active_for_session("s1"))
 
+    def test_word_aligned_finish_missing_extra_chars_and_rejects_extra_words(self) -> None:
+        engine = PracticeEngine(countdown_seconds=1, timeout_seconds=30.0)
+        text = "Tiếng Việt có dấu đẹp lắm mỗi ngày cùng nhau luyện gõ phím nhanh hơn."
+        passage = TextPassage(
+            text_version_id="tv-solo-align",
+            difficulty=Difficulty.EASY,
+            content=text,
+            char_count=len(text),
+            title="Neo theo từ",
+        )
+        session = engine.start(
+            session_id="s1", connection_id="c1", role=Role.GUEST, account_id=None, text=passage,
+        )
+        engine.advance_countdown(session.practice_id, 1, now_ns=1_000_000_000)
+
+        with self.assertRaises(CommandRejected) as extra_word_err:
+            engine.finish(
+                session_id="s1",
+                practice_id=session.practice_id,
+                typed_content=f"{text} dư",
+                received_at_ns=5_000_000_000,
+            )
+        self.assertEqual(extra_word_err.exception.code, ErrorCode.INVALID_FINISH_LENGTH)
+
+        typed = "Tieng  Viêệt có dấu đẹp lắm mỗi ngày cùng nhau luyện gõ phím nhanh hơn."
+        effect = engine.finish(
+            session_id="s1",
+            practice_id=session.practice_id,
+            typed_content=typed,
+            received_at_ns=11_000_000_000,
+        )
+        expected_correct = len(text) - 1  # only missing 'ế'->'e' differs
+        self.assertEqual(effect.correct_chars, expected_correct)
+        self.assertEqual(effect.accuracy, round((100.0 * expected_correct) / len(typed), 2))
+
 
 class _FakeSession:
     def __init__(self, status: RequestStatus, *, data=None, code=None, extra_items=()) -> None:
@@ -291,6 +326,45 @@ class TestPracticeView(unittest.TestCase):
         self.assertFalse(view.is_active)
         self.assertEqual(active_states[-1], False)
         self.assertIn("72.00 WPM", view.status_banner.get())
+
+    def test_practice_view_word_aligned_extra_char_without_error_banner(self) -> None:
+        stub = _StubPracticeController()
+        sync_submit = lambda fn, on_ok, on_error=None: on_ok(fn())
+        view = PracticeView(
+            self.root,
+            stub,  # type: ignore[arg-type]
+            role=Role.PLAYER,
+            font_family="Segoe UI",
+            submit=sync_submit,
+            on_login_screen=lambda _: None,
+            on_leave=lambda _m, _f: None,
+        )
+        view.start_button.invoke()
+        view.handle_event(DecodedMessage(
+            ServerMessage.PRACTICE_TEXT,
+            {
+                "practice_id": "p-1",
+                "text_version_id": "tv-1",
+                "title": "Mẫu",
+                "difficulty": "EASY",
+                "content": "Tiếng Việt đẹp lắm",
+                "char_count": 18,
+            },
+        ))
+        view.handle_event(DecodedMessage(
+            ServerMessage.PRACTICE_GO,
+            {"practice_id": "p-1", "time_limit": 180},
+        ))
+        typed = "Tiếngg  Việt đẹp lắm"
+        view.typing_input.insert("1.0", typed)
+        view._evaluate_input()
+        self.assertEqual(str(view.finish_button.cget("state")), "normal")
+        self.assertEqual(view.message.get(), "")
+
+        view.typing_input.insert("end", " thêm")
+        view._evaluate_input()
+        self.assertEqual(str(view.finish_button.cget("state")), "disabled")
+        self.assertIn("dư 1 từ", view.message.get())
 
 
 if __name__ == "__main__":

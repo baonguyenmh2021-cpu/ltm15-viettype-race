@@ -12,6 +12,7 @@ from client.network.client_session import ClientSession
 from common.commands import ServerMessage
 from common.enums import Difficulty, ParticipantState, RaceState, Role, RoomState, RoomType
 from common.error_codes import ErrorCode
+from server.business.race.models import TextPassage
 from server.business.race.text_provider import TextProvider
 from server.config import ServerConfig
 from server.repositories.account_repository import AccountCredentials
@@ -363,6 +364,62 @@ class TestRaceLifecycleIntegration(unittest.TestCase):
         self.assertEqual(saved_jobs, [])
         self.assertFalse(
             any(e.command is ServerMessage.SAVE_STATUS for e in host.poll_race_events()),
+        )
+
+    def test_word_aligned_finish_missing_or_extra_char_without_cascading_error(self) -> None:
+        raw_content = "Tiếng Việt có dấu đẹp lắm mỗi ngày cùng nhau luyện gõ phím nhanh hơn."
+        passage = TextPassage(
+            text_version_id="tv-align-1",
+            difficulty=Difficulty.EASY,
+            title="Tiếng Việt có dấu",
+            content=raw_content,
+            char_count=len(raw_content),
+        )
+        runtime = self.start_runtime(
+            wait_timeout_seconds=30.0,
+            countdown_seconds=1,
+            race_timeout_seconds=30.0,
+            text_provider=TextProvider((passage,)),
+        )
+        _, host = self.open_guest(runtime, "An")
+        _, guest = self.open_guest(runtime, "Bình")
+
+        room = host.create_room(
+            name="Đua neo từ", capacity=2, room_type=RoomType.PUBLIC,
+            difficulty=Difficulty.EASY, password=None,
+        )
+        guest.join_room(room.room_id, None)
+        host.set_ready(room.room_id, True)
+        guest.set_ready(room.room_id, True)
+
+        host_events = self.collect_until(
+            host, lambda items: any(item.command is ServerMessage.GO for item in items),
+        )
+        self.collect_until(
+            guest, lambda items: any(item.command is ServerMessage.GO for item in items),
+        )
+        race_id = next(e.payload["race_id"] for e in host_events if e.command is ServerMessage.TEXT)
+
+        # Extra word still rejected with INVALID_FINISH_LENGTH.
+        with self.assertRaisesRegex(LobbyError, f"VTRP {ErrorCode.INVALID_FINISH_LENGTH}"):
+            host.submit_finish(race_id, f"{passage.content} dư")
+
+        # Missing diacritic + extra space in first word must NOT spoil remaining characters.
+        host_typed = "Tieng   Việt có dấu đẹp lắm mỗi ngày cùng nhau luyện gõ phím nhanh hơn."
+        host_res = host.submit_finish(race_id, host_typed)
+        self.assertEqual((host_res.rank, host_res.status), (1, ParticipantState.COMPLETED))
+        self.assertEqual(
+            host_res.accuracy,
+            round((100.0 * (passage.char_count - 1)) / len(host_typed), 2),
+        )
+
+        # Extra character inside earlier word succeeds and penalizes accuracy via max(total, typed).
+        guest_typed = "Tiếngg Việt có dấu đẹp lắm mỗi ngày cùng nhau luyện gõ phím nhanh hơn."
+        guest_res = guest.submit_finish(race_id, guest_typed)
+        self.assertEqual((guest_res.rank, guest_res.status), (2, ParticipantState.COMPLETED))
+        self.assertEqual(
+            guest_res.accuracy,
+            round((100.0 * passage.char_count) / len(guest_typed), 2),
         )
 
 

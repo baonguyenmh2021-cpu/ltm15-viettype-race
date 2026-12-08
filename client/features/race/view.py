@@ -7,7 +7,10 @@ from collections.abc import Callable, Sequence
 from tkinter import ttk
 
 from client.features.race.race_canvas import RaceCanvas
-from client.features.race.typing_engine import TypingEngine, TypingSnapshot
+from client.features.race.typing_engine import (
+    TypingEngine, TypingSnapshot, describe_typing_feedback, format_initial_metrics,
+    format_typing_metrics, group_status_runs,
+)
 from client.network.progress_limiter import ProgressLimiter
 from client.ui.theme import (
     get_palette, release_widget_refs, theme_hook, theme_text_tag, theme_widget,
@@ -64,7 +67,8 @@ class RaceView(tk.Frame):
         self.status_banner = tk.StringVar(self, value="Chuẩn bị xuất phát")
         self.timer_label = tk.StringVar(self, value="3s")
         self.metrics_var = tk.StringVar(
-            self, value=f"Tạm tính: 0.0 WPM · 100.0% · 0/{self._typing.target_length}",
+            self,
+            value=format_initial_metrics(self._typing.target_words, self._typing.target_length),
         )
         self.hint_var = tk.StringVar(
             self, value="Đang đếm ngược. Ô nhập sẽ tự mở khi có hiệu lệnh GO.",
@@ -269,25 +273,15 @@ class RaceView(tk.Frame):
         snap = self._typing.evaluate(raw_typed, elapsed_seconds=elapsed)
         self._apply_target_tags(snap)
         self._can_finish = snap.can_finish
-        self.metrics_var.set(
-            f"Tạm tính: {snap.temp_wpm:.1f} WPM · {snap.temp_accuracy:.1f}%"
-            f" · {snap.typed_length}/{snap.target_length}"
-        )
+        self.metrics_var.set(format_typing_metrics(snap))
         p = get_palette()
-        if snap.typed_length > snap.target_length:
-            self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
-            self._hint_label.configure(fg=p.MUTED)
-            self.message.set(
-                f"Đã nhập dư {snap.typed_length - snap.target_length} ký tự. Hãy xóa bớt trước khi Hoàn thành."
-            )
-        elif snap.can_finish:
-            self.hint_var.set("Đã gõ đủ ký tự! Bấm nút Hoàn thành (hoặc Ctrl+Enter) để nộp bài.")
-            self._hint_label.configure(fg=p.SUCCESS)
-            self.message.set("")
-        else:
-            self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
-            self._hint_label.configure(fg=p.MUTED)
-            self.message.set("")
+        hint_text, is_ready, warning = describe_typing_feedback(
+            snap,
+            ready_hint="Đã sẵn sàng nộp bài! Bấm nút Hoàn thành (hoặc Ctrl+Enter) để nộp bài.",
+        )
+        self.hint_var.set(hint_text)
+        self._hint_label.configure(fg=p.SUCCESS if is_ready else p.MUTED)
+        self.message.set(warning)
         self._sync_controls()
 
         to_send = self._limiter.update(snap.correct_chars)
@@ -300,8 +294,8 @@ class RaceView(tk.Frame):
         self.target_text.configure(state="normal")
         for tag in ("correct", "wrong", "pending"):
             self.target_text.tag_remove(tag, "1.0", "end")
-        for index, status in enumerate(snap.statuses):
-            self.target_text.tag_add(status, f"1.0 + {index} chars", f"1.0 + {index + 1} chars")
+        for status, start, end in group_status_runs(snap.statuses):
+            self.target_text.tag_add(status, f"1.0 + {start} chars", f"1.0 + {end} chars")
         self.target_text.configure(state="disabled")
 
     def _schedule_progress_flush(self) -> None:
@@ -355,7 +349,7 @@ class RaceView(tk.Frame):
         self._go_monotonic = now
         self._deadline_monotonic = now + max(0, time_limit_seconds)
         self.status_banner.set("GO! Bắt đầu gõ")
-        self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
+        self.hint_var.set("Đã mở khóa nhập liệu. Gõ tới từ cuối cùng và bấm Hoàn thành.")
         self._apply_state_colors()
         self._sync_controls()
         self.typing_input.focus_set()

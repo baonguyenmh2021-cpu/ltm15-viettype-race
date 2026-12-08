@@ -31,7 +31,7 @@ _LIST_ERRORS = {
     ErrorCode.INVALID_RACE_ID: "Mã cuộc đua không hợp lệ.",
     ErrorCode.ALREADY_FINISHED: "Bạn đã hoàn thành cuộc đua này.",
     ErrorCode.RACE_TIMEOUT: "Đã quá thời hạn cuộc đua.",
-    ErrorCode.INVALID_FINISH_LENGTH: "Nội dung chưa đủ hoặc vượt độ dài đoạn văn gốc.",
+    ErrorCode.INVALID_FINISH_LENGTH: "Nội dung chưa gõ tới từ cuối, dư từ hoặc vượt quá giới hạn độ dài.",
     ErrorCode.INVALID_DURATION: "Thời gian hoàn thành không hợp lệ.",
     ErrorCode.PARTICIPANT_DNF: "Bạn đã ở trạng thái DNF.",
 }
