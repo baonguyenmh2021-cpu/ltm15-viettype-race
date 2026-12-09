@@ -337,6 +337,8 @@ STATS_SECTION = FieldRule(
     one_of("BUSINESS", "NETWORK", "ALL")
 )
 
+BOOLEAN = FieldRule(lambda value: type(value) is bool)
+
 
 # ==================================================
 # 6. SCHEMA CONSTRUCTION
@@ -585,9 +587,10 @@ _CLIENT_SCHEMAS: Final[dict[ClientCommand, Schema]] = {
     }),
 
     # Solo practice
-    ClientCommand.PRACTICE_START: request_schema({
-        "difficulty": DIFFICULTY,
-    }),
+    ClientCommand.PRACTICE_START: request_schema(
+        {"difficulty": DIFFICULTY},
+        optional={"with_ghost": BOOLEAN},
+    ),
 
     ClientCommand.PRACTICE_FINISH: request_schema({
         "practice_id": IDENTIFIER,

@@ -99,6 +99,11 @@ class TestValidators(unittest.TestCase):
     def test_text(self):
         validate_client_payload('ADD_TEXT',{'req_id':'q1','title':'Sample','content':'ệ'*50,'difficulty':'EASY'})
         self.reject('ADD_TEXT',{'req_id':'q1','title':'Sample','content':'line1\nline2','difficulty':'EASY'},E.INVALID_TEXT_CONTENT)
+        validate_client_payload('PRACTICE_START',{'req_id':'q39','difficulty':'EASY','with_ghost':True})
+        validate_client_payload('PRACTICE_START',{'req_id':'q39','difficulty':'EASY','with_ghost':False})
+        for bad_ghost in ('true', 1, None):
+            with self.subTest(with_ghost=bad_ghost):
+                self.reject('PRACTICE_START',{'req_id':'q39','difficulty':'EASY','with_ghost':bad_ghost},E.INVALID_ARGUMENT)
     def test_discovery(self):
         discover={'protocol':'VTRP','version':'1.0','nonce':'abc123'}
         validate_discovery_payload('DISCOVER',discover)

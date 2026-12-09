@@ -3,8 +3,10 @@
 import tkinter as tk
 import unittest
 
+from client.features.race.race_canvas import RaceCanvas
 from client.features.race.result_view import ResultView
 from client.features.race.view import RaceView
+from client.ui.theme import get_palette, set_active_theme
 from common.enums import Difficulty, ParticipantState, RaceState, Role, RoomState
 from common.models import (
     RacePlayerProgress,
@@ -137,8 +139,17 @@ class TestRaceView(unittest.TestCase):
         view.set_host(False)
         self.assertEqual(str(view.replay_button.cget("state")), "disabled")
 
+    def _render_at_size(self, width: int, height: int) -> None:
+        try:
+            self.root.attributes("-alpha", 0.0)
+        except tk.TclError:
+            pass
+        self.root.geometry(f"{width}x{height}")
+        self.root.deiconify()
+        self.root.update_idletasks()
+        self.root.update()
+
     def test_finish_button_remains_visible_at_compact_window_height(self) -> None:
-        self.root.geometry("960x640")
         snapshot = RoomSnapshot(
             room_id="r1",
             state=RoomState.RACING,
@@ -158,13 +169,57 @@ class TestRaceView(unittest.TestCase):
             font_family="Segoe UI",
             on_leave=lambda: None,
         )
+        self.addCleanup(self.root.withdraw)
         self.addCleanup(view.destroy)
         view.pack(fill="both", expand=True)
-        self.root.update_idletasks()
+        self._render_at_size(960, 640)
         self.assertGreater(view.finish_button.winfo_height(), 0)
         btn_bottom = view.finish_button.winfo_rooty() + view.finish_button.winfo_height()
         view_bottom = view.winfo_rooty() + view.winfo_height()
         self.assertLessEqual(btn_bottom, view_bottom)
+
+    def test_four_and_eight_player_race_view_preserves_typing_input_and_finish_button(self) -> None:
+        long_text = (
+            "Khi xây dựng ứng dụng đua gõ phím nhiều người chơi qua mạng LAN, "
+            "máy chủ đóng vai trò nguồn sự thật duy nhất về thời gian xuất phát "
+            "và tiến độ của từng thí sinh trong phòng thi."
+        )
+        self.addCleanup(self.root.withdraw)
+        for player_count in (4, 8):
+            members = tuple(RoomMember(f"s{i}", f"Người chơi {i}", True) for i in range(1, player_count + 1))
+            snapshot = RoomSnapshot(
+                room_id=f"r-{player_count}",
+                state=RoomState.RACING,
+                members=members,
+                host_id="s1",
+                capacity=8,
+                difficulty=Difficulty.HARD,
+                room_name=f"Phòng {player_count} người",
+            )
+            for width, height in ((960, 640), (1280, 720)):
+                with self.subTest(players=player_count, size=(width, height)):
+                    view = RaceView(
+                        self.root,
+                        room_snapshot=snapshot,
+                        race_id=f"race-{player_count}",
+                        text_content=long_text,
+                        char_count=len(long_text),
+                        identity_id="s1",
+                        font_family="Segoe UI",
+                        on_leave=lambda: None,
+                    )
+                    view.pack(fill="both", expand=True)
+                    self._render_at_size(width, height)
+                    try:
+                        self.assertGreaterEqual(view.typing_input.winfo_height(), 50)
+                        self.assertGreater(view.finish_button.winfo_height(), 0)
+                        self.assertLessEqual(view.canvas.winfo_height(), 160)
+                        self.assertEqual(view.canvas.needs_scroll, player_count > 4)
+                        btn_bottom = view.finish_button.winfo_rooty() + view.finish_button.winfo_height()
+                        view_bottom = view.winfo_rooty() + view.winfo_height()
+                        self.assertLessEqual(btn_bottom, view_bottom)
+                    finally:
+                        view.destroy()
 
     def test_extra_char_in_earlier_word_allows_finish_and_keeps_later_words_correct(self) -> None:
         text = "Tiếng Việt có dấu đẹp lắm."
@@ -215,6 +270,56 @@ class TestRaceView(unittest.TestCase):
         view._evaluate_input()
         view.finish_button.invoke()
         self.assertEqual(finish_sent, [("race2", typed)])
+
+    def test_ghost_race_canvas_and_result_mistakes_banner(self) -> None:
+        self.addCleanup(lambda: set_active_theme("light"))
+        canvas = RaceCanvas(
+            self.root,
+            members=(RoomMember("you", "Bạn", False), RoomMember("ghost", "Bóng ma (60 WPM)", False)),
+            identity_id="you",
+            font_family="TkDefaultFont",
+            ghost_ids=("ghost",),
+            compact=True,
+        )
+        self.addCleanup(canvas.destroy)
+        canvas.update_players([
+            RacePlayerProgress("you", "Bạn", 15, 75.0, ParticipantState.RACING),
+            RacePlayerProgress("ghost", "Bóng ma (60 WPM)", 0, 100.0, ParticipantState.COMPLETED),
+        ])
+        set_active_theme("dark")
+        canvas._redraw()
+        items = canvas.find_all()
+        self.assertTrue(items)
+        texts = [canvas.itemcget(item_id, "text") for item_id in items if canvas.type(item_id) == "text"]
+        self.assertIn("Bạn", texts)
+        self.assertNotIn("Bạn (Bạn)", texts)
+        self.assertEqual(canvas.itemcget(items[-1], "text"), "✓ Đích PB")
+
+        result = RaceResultSnapshot(
+            race_id="r-m",
+            state=RaceState.FINISHED,
+            results=(RaceResultItem("s1", "An", 1, 55.0, 95.0, 15000, ParticipantState.COMPLETED),),
+        )
+        res_view = ResultView(
+            self.root,
+            room_id="r1",
+            room_name="Phòng",
+            result=result,
+            identity_id="s1",
+            role=Role.PLAYER,
+            is_host=True,
+            font_family="TkDefaultFont",
+            on_replay=lambda: None,
+            on_leave=lambda: None,
+            mistakes_text="'ế' (2), 'đ' (1)",
+        )
+        self.addCleanup(res_view.destroy)
+        children_texts = [
+            w.cget("text")
+            for w in res_view.winfo_children()[1].winfo_children()[0].winfo_children()
+            if isinstance(w, tk.Label)
+        ]
+        self.assertTrue(any("'ế' (2)" in txt for txt in children_texts))
 
 
 if __name__ == "__main__":

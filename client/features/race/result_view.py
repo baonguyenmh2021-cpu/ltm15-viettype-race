@@ -28,6 +28,7 @@ class ResultView(tk.Frame):
         font_family: str,
         on_replay: Callable[[], None],
         on_leave: Callable[[], None],
+        mistakes_text: str = "",
     ) -> None:
         super().__init__(parent)
         theme_widget(self, bg="BACKGROUND")
@@ -39,6 +40,7 @@ class ResultView(tk.Frame):
         self._family = font_family
         self._on_replay = on_replay
         self._on_leave = on_leave
+        self._mistakes_text = mistakes_text
         self._busy = False
         self._save_kind = "MUTED"
 
@@ -117,6 +119,16 @@ class ResultView(tk.Frame):
         self.table.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         self.table.pack(side="left", fill="both", expand=True)
+
+        if self._mistakes_text:
+            mistakes_lbl = tk.Label(
+                body,
+                text=f"Phím / ký tự hay gõ sai lượt này: {self._mistakes_text}",
+                font=(self._family, 10, "bold"),
+                anchor="w",
+            )
+            theme_widget(mistakes_lbl, bg="SURFACE", fg="BLUE")
+            mistakes_lbl.pack(fill="x", pady=(10, 0))
 
         for idx, item in enumerate(result.results):
             is_self = item.id == self._identity_id

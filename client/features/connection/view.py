@@ -25,6 +25,7 @@ from client.features.practice.controller import PracticeController
 from client.features.practice.view import PracticeView
 from client.features.profile.view import ProfileView
 from client.features.race.result_view import ResultView
+from client.features.race.typing_engine import format_char_mistakes
 from client.features.race.view import RaceView
 from client.features.ranking.controller import PlayerProfile, RankingController
 from client.features.ranking.history_view import HistoryView
@@ -79,6 +80,7 @@ class ConnectionView:
         self._room_view: RoomView | None = None
         self._race_view: RaceView | None = None
         self._result_view: ResultView | None = None
+        self._last_race_mistakes: tuple[str, str] | None = None
         self._servers: dict[str, DiscoveredServer] = {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="connection-ui")
         self._task: Future[object] | None = None
@@ -742,6 +744,7 @@ class ConnectionView:
         self._ranking_controller = None
         self._practice_controller = None
         self._identity = None
+        self._last_race_mistakes = None
         self._active_tab = "lobby"
         self._connection_body.grid()
 
@@ -801,8 +804,13 @@ class ConnectionView:
             return
 
         def on_finish_ok(item: RaceResultItem) -> None:
+            mistakes = controller.last_finish_mistakes
+            mistakes_text = (
+                format_char_mistakes(mistakes, limit=5) if mistakes else "Không có ký tự sai"
+            )
+            self._last_race_mistakes = (race_id, mistakes_text)
             if self._race_view is not None and self._race_view.race_id == race_id:
-                self._race_view.handle_finish_accepted(item)
+                self._race_view.handle_finish_accepted(item, mistakes_text=mistakes_text)
                 self._drain_room_events()
 
         def on_finish_err(error: Exception) -> None:
@@ -971,6 +979,10 @@ class ConnectionView:
                 self._room_view.message.set("Cuộc đua đã bị hủy vì không đủ người chơi.")
         elif event.command is ServerMessage.RESULT:
             result = parse_race_result(body)
+            mistakes_text = ""
+            if self._last_race_mistakes is not None and self._last_race_mistakes[0] == result.race_id:
+                mistakes_text = self._last_race_mistakes[1]
+            self._last_race_mistakes = None
             if self._race_view is not None and result.race_id == self._race_view.race_id:
                 self._race_view.destroy()
                 self._race_view = None
@@ -987,6 +999,7 @@ class ConnectionView:
                     font_family=self._family,
                     on_replay=self._replay_room,
                     on_leave=self._leave_room,
+                    mistakes_text=mistakes_text,
                 )
                 self._result_view.grid(row=1, column=0, sticky="nsew", padx=44, pady=22)
         elif event.command is ServerMessage.SAVE_STATUS and self._result_view is not None:

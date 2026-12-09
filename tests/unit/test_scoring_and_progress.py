@@ -3,12 +3,13 @@
 import unicodedata
 import unittest
 
-from client.features.race.typing_engine import TypingEngine
+from client.features.race.typing_engine import TypingEngine, describe_typing_feedback
 from client.network.progress_limiter import ProgressLimiter
 from common.enums import Difficulty, ParticipantState, RaceState
 from common.error_codes import ErrorCode
 from common.text_utils import (
-    count_correct_chars, evaluate_characters, evaluate_typing_state, normalize_nfc,
+    count_correct_chars, evaluate_characters, evaluate_typing_state, extract_char_mistakes,
+    normalize_nfc,
 )
 from server.application.command_dispatcher import CommandRejected
 from server.business.race.models import RaceParticipant, RaceSession, TextPassage
@@ -94,6 +95,52 @@ class TestScoringAndProgress(unittest.TestCase):
         res_missing = ScoringEngine.calculate("Buổi sáng trên phố", "Bui sáng trên phố", 30_000_000_000)
         self.assertEqual(res_missing.correct_chars, 17)
         self.assertEqual(res_missing.accuracy, round((100.0 * 17) / 18, 2))
+
+    def test_missing_or_extra_intra_word_space_preserves_subsequent_words(self) -> None:
+        target = "Gõ phím tiếng Việt có dấu"
+
+        # Missing 1 space between two adjacent words ("phímtiếng"): later words stay 'correct'.
+        merged_typed = "Gõ phímtiếng Việt có dấu"
+        statuses, correct, typed_len, target_len = evaluate_characters(target, merged_typed)
+        self.assertEqual(count_correct_chars(target, merged_typed), correct)
+        self.assertGreaterEqual(correct, 0)
+        self.assertLessEqual(correct, target_len)
+        self.assertEqual(correct, target_len - 1)  # only the missing space position is wrong
+        self.assertEqual(statuses[7], "wrong")
+        for idx, ch in enumerate(target):
+            if idx != 7:
+                self.assertEqual(statuses[idx], "correct", f"idx={idx} char={ch!r}")
+        score_merged = ScoringEngine.calculate(target, merged_typed, 15_000_000_000)
+        self.assertEqual(score_merged.correct_chars, target_len - 1)
+        self.assertEqual(score_merged.accuracy, round((100.0 * (target_len - 1)) / target_len, 2))
+
+        # Extra space inside a word ("ph ím"): later words & even split chars stay aligned/correct.
+        split_typed = unicodedata.normalize("NFD", "Gõ ph ím tiếng Việt có dấu")
+        split_statuses, split_correct, split_len, _ = evaluate_characters(target, split_typed)
+        self.assertEqual(count_correct_chars(target, split_typed), split_correct)
+        self.assertEqual(split_correct, target_len)
+        self.assertTrue(all(s == "correct" for s in split_statuses))
+        score_split = ScoringEngine.calculate(target, split_typed, 15_000_000_000)
+        self.assertEqual(score_split.correct_chars, target_len)
+        self.assertEqual(score_split.accuracy, round((100.0 * target_len) / len(target + " "), 2))
+
+        # In-progress typing after forgetting a space keeps following typed prefix correct and tail pending.
+        engine = TypingEngine(target)
+        snap_mid = engine.evaluate("Gõ phímtiếng Vi", elapsed_seconds=4.0)
+        self.assertFalse(snap_mid.can_finish)
+        self.assertEqual(snap_mid.statuses[14:16], ("correct", "correct"))
+        self.assertTrue(all(s == "pending" for s in snap_mid.statuses[16:]))
+
+        # Genuine extra trailing word is still rejected even alongside a missing space.
+        bad_extra = "Gõ phímtiếng Việt có dấu dư"
+        bad_snap = engine.evaluate(bad_extra, elapsed_seconds=6.0)
+        self.assertFalse(bad_snap.can_finish)
+        self.assertEqual(bad_snap.finish_issue, "EXTRA_WORDS")
+        _, _, warning = describe_typing_feedback(bad_snap, ready_hint="OK")
+        self.assertIn("dư 1 từ", warning)
+        with self.assertRaises(CommandRejected) as ctx:
+            ScoringEngine.calculate(target, bad_extra, 10_000_000_000)
+        self.assertEqual(ctx.exception.code, ErrorCode.INVALID_FINISH_LENGTH)
 
     def test_typing_in_progress_marks_untyped_tail_pending(self) -> None:
         engine = TypingEngine("Xin chào Việt Nam")
@@ -185,6 +232,21 @@ class TestScoringAndProgress(unittest.TestCase):
         self.assertIsNone(limiter.update(15))
         now[0] = 10.25
         self.assertEqual(limiter.flush(), 15)
+
+    def test_extract_char_mistakes_and_score_result_with_vietnamese_diacritics(self) -> None:
+        target = "đẹp đều đặn lắm"
+        typed_nfd = unicodedata.normalize("NFD", "dep  deuu dan lắm")
+        mistakes = extract_char_mistakes(target, typed_nfd)
+        mistake_dict = dict(mistakes)
+        self.assertEqual(mistake_dict["đ"], 3)
+        self.assertGreaterEqual(mistake_dict["ệ" if "ệ" in mistake_dict else "ề"], 1)
+        self.assertNotIn(" ", mistake_dict)
+        self.assertEqual(mistakes[0][0], "đ")
+
+        score = ScoringEngine.calculate("Tiếng Việt đẹp lắm", "Tieng  Viêệt đẹp lắm", 10_000_000_000)
+        self.assertEqual(score.mistakes, (("ế", 1),))
+        clean_score = ScoringEngine.calculate("Tiếng Việt đẹp lắm", "Tiếng Việt đẹp lắm", 10_000_000_000)
+        self.assertEqual(clean_score.mistakes, ())
 
 
 if __name__ == "__main__":

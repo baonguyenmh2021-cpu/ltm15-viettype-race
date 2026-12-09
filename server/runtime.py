@@ -40,7 +40,7 @@ from server.business.auth.passwords import PASSWORD_ITERATIONS, derive_password,
 from server.business.lobby.lobby_service import LobbyService
 from server.business.race.models import RaceSession
 from server.business.race.practice_engine import (
-    PracticeCountdownTickEffect, PracticeEngine, PracticeSession, PracticeStartedEffect,
+    PracticeCountdownTickEffect, PracticeEngine, PracticeGhost, PracticeSession, PracticeStartedEffect,
 )
 from server.business.race.progress_service import RACE_BATCH_INTERVAL_NS, ProgressService
 from server.business.race.race_engine import (
@@ -108,6 +108,31 @@ class _Heartbeat:
     expires_at_ns: int
 
 
+@dataclass(frozen=True, slots=True)
+class _SoloGhostRecord:
+    correct_chars: int
+    duration_ns: int
+    duration_ms: int
+    wpm: float
+    accuracy: float
+
+    def is_better_than(self, other: "_SoloGhostRecord | None") -> bool:
+        if other is None:
+            return True
+        lhs = self.correct_chars * other.duration_ns
+        rhs = other.correct_chars * self.duration_ns
+        return lhs > rhs or (lhs == rhs and self.duration_ns < other.duration_ns)
+
+    def to_ghost(self, owner_name: str) -> PracticeGhost:
+        return PracticeGhost(
+            name=f"Bóng ma ({owner_name})",
+            wpm=self.wpm,
+            accuracy=self.accuracy,
+            correct_chars=self.correct_chars,
+            duration_ms=self.duration_ms,
+        )
+
+
 class ServerRuntime:
     """Run the VTRP diagnostic or account application on the coordinator."""
 
@@ -154,6 +179,7 @@ class ServerRuntime:
         self._progress_interval_ns = progress_interval_ns
         self._pending_started_race: RaceSession | None = None
         self._pending_started_practice: PracticeSession | None = None
+        self._solo_ghost_cache: dict[tuple[str, str], _SoloGhostRecord] = {}
         self._pending_finish_effect: FinishEffect | None = None
         self._pending_chat_room: tuple[str, dict[str, object]] | None = None
         self._pending_chat_private: tuple[str, dict[str, object]] | None = None
@@ -210,6 +236,7 @@ class ServerRuntime:
                     ClientCommand.GET_RACE_DETAIL.value: self._query_race_detail,
                     ClientCommand.GET_PRACTICE_HISTORY.value: self._query_practice_history,
                     ClientCommand.GET_PERFORMANCE.value: self._query_performance,
+                    ClientCommand.PRACTICE_START.value: self._query_practice_ghosts,
                     ClientCommand.LIST_TEXTS.value: self._query_list_texts,
                     ClientCommand.GET_TEXT.value: self._query_get_text,
                     ClientCommand.ADD_TEXT.value: self._run_add_text,
@@ -667,6 +694,10 @@ class ServerRuntime:
             "wpm": item.wpm,
             "accuracy": item.accuracy,
             "duration_ms": item.duration_ms,
+            "mistakes": [
+                {"char": ch, "count": count}
+                for ch, count in effect.mistakes
+            ],
         })
 
     def _get_result(self, context: CommandContext) -> CommandOutcome:
@@ -907,28 +938,112 @@ class ServerRuntime:
             {"section": section, "network": network_stats},
         )
 
+    @staticmethod
+    def _ghost_owner_key(role: Role, account_id: int | None, session_id: str) -> str:
+        if role is Role.PLAYER and account_id is not None:
+            return f"acc:{account_id}"
+        return f"guest:{session_id}"
+
+    def _clear_guest_ghosts(self, session_id: str | None) -> None:
+        if session_id is None:
+            return
+        owner_key = f"guest:{session_id}"
+        stale = [key for key in self._solo_ghost_cache if key[0] == owner_key]
+        for key in stale:
+            del self._solo_ghost_cache[key]
+
+    def _merged_ghosts_for_owner(
+        self,
+        owner_key: str,
+        db_ghosts: dict[str, dict[str, object]] | None = None,
+    ) -> dict[str, _SoloGhostRecord]:
+        merged: dict[str, _SoloGhostRecord] = {}
+        if db_ghosts:
+            for version_id, raw in db_ghosts.items():
+                merged[str(version_id)] = _SoloGhostRecord(
+                    correct_chars=int(raw["correct_chars"]),
+                    duration_ns=int(raw["duration_ns"]),
+                    duration_ms=int(raw["duration_ms"]),
+                    wpm=float(raw["wpm"]),
+                    accuracy=float(raw["accuracy"]),
+                )
+        for (cached_owner, version_id), rec in self._solo_ghost_cache.items():
+            if cached_owner != owner_key:
+                continue
+            if rec.is_better_than(merged.get(version_id)):
+                merged[version_id] = rec
+        return merged
+
+    def _finalize_practice_start(
+        self,
+        *,
+        connection_id: str,
+        session_id: str,
+        role: Role,
+        account_id: int | None,
+        difficulty: Difficulty,
+        with_ghost: bool,
+        db_ghosts: dict[str, dict[str, object]] | None = None,
+    ) -> tuple[PracticeSession, dict[str, object]]:
+        if self._room_service.room_for(session_id) is not None:
+            raise CommandRejected(ErrorCode.INVALID_STATE)
+        owner_key = self._ghost_owner_key(role, account_id, session_id)
+        ghost_map = self._merged_ghosts_for_owner(owner_key, db_ghosts) if with_ghost else {}
+        text = self._texts.select_for_practice(
+            difficulty,
+            preferred_version_ids=ghost_map.keys() if with_ghost else frozenset(),
+        )
+        if text is None:
+            raise CommandRejected(ErrorCode.NO_AVAILABLE_TEXT)
+        ghost_rec = ghost_map.get(text.text_version_id) if with_ghost else None
+        display_name = self._sessions.display_name(connection_id) or "Bạn"
+        ghost = ghost_rec.to_ghost(display_name) if ghost_rec is not None else None
+        practice = self._practice_engine.start(
+            session_id=session_id,
+            connection_id=connection_id,
+            role=role,
+            account_id=account_id,
+            text=text,
+            ghost=ghost,
+        )
+        return practice, {
+            "practice_id": practice.practice_id,
+            "difficulty": practice.text.difficulty.value,
+            "state": practice.state.value,
+        }
+
     def _practice_start(self, context: CommandContext) -> CommandOutcome:
         identity = self._sessions.lookup_connection(context.connection_id)
         if identity is None or identity.session_id is None or identity.role is None:
             raise CommandRejected(ErrorCode.UNAUTHENTICATED)
         difficulty = Difficulty(context.payload.body["difficulty"])
-        text = self._texts.select_random(difficulty)
-        if text is None:
+        with_ghost = bool(context.payload.body.get("with_ghost", True))
+        if self._practice_engine.active_for_session(identity.session_id) is not None:
+            raise CommandRejected(ErrorCode.PRACTICE_ALREADY_ACTIVE)
+        if self._texts.select_random(difficulty) is None:
             raise CommandRejected(ErrorCode.NO_AVAILABLE_TEXT)
         account_id = self._sessions.account_id_for_session(identity.session_id)
-        practice = self._practice_engine.start(
-            session_id=identity.session_id,
+        if (
+            with_ghost
+            and self._race_repo is not None
+            and account_id is not None
+            and self._account_worker is not None
+            and hasattr(self._race_repo, "get_best_solo_ghosts")
+        ):
+            return self._submit_query_job(
+                context,
+                {"account_id": account_id, "difficulty": difficulty.value},
+            )
+        practice, reply_data = self._finalize_practice_start(
             connection_id=context.connection_id,
+            session_id=identity.session_id,
             role=identity.role,
             account_id=account_id,
-            text=text,
+            difficulty=difficulty,
+            with_ghost=with_ghost,
         )
         self._pending_started_practice = practice
-        return CommandOutcome.ok({
-            "practice_id": practice.practice_id,
-            "difficulty": practice.text.difficulty.value,
-            "state": practice.state.value,
-        })
+        return CommandOutcome.ok(reply_data)
 
     def _practice_finish(self, context: CommandContext) -> CommandOutcome:
         identity = self._sessions.lookup_connection(context.connection_id)
@@ -942,6 +1057,18 @@ class ServerRuntime:
             received_at_ns=context.received_at_ns,
         )
         self._scheduler.cancel(timer_kind=PRACTICE_TIMEOUT_TIMER, target_id=effect.practice_id)
+        if effect.correct_chars * 2 >= effect.total_chars:
+            owner_key = self._ghost_owner_key(effect.role, effect.account_id, effect.session_id)
+            cache_key = (owner_key, effect.text_version_id)
+            candidate = _SoloGhostRecord(
+                correct_chars=effect.correct_chars,
+                duration_ns=effect.duration_ns,
+                duration_ms=effect.duration_ms,
+                wpm=effect.wpm,
+                accuracy=effect.accuracy,
+            )
+            if candidate.is_better_than(self._solo_ghost_cache.get(cache_key)):
+                self._solo_ghost_cache[cache_key] = candidate
         saved = False
         if self._db_writer is not None and effect.role is Role.PLAYER and effect.account_id is not None:
             job = PracticePersistenceJob(
@@ -969,6 +1096,10 @@ class ServerRuntime:
             "total_chars": effect.total_chars,
             "duration_ms": effect.duration_ms,
             "saved": saved,
+            "mistakes": [
+                {"char": ch, "count": count}
+                for ch, count in effect.mistakes
+            ],
         })
 
     def _practice_cancel(self, context: CommandContext) -> CommandOutcome:
@@ -987,17 +1118,20 @@ class ServerRuntime:
         })
 
     def _publish_practice_started(self, practice: PracticeSession, *, now_ns: int) -> None:
+        payload: dict[str, object] = {
+            "practice_id": practice.practice_id,
+            "text_version_id": practice.text.text_version_id,
+            "title": practice.text.title,
+            "difficulty": practice.text.difficulty.value,
+            "content": practice.text.content,
+            "char_count": practice.text.char_count,
+        }
+        if practice.ghost is not None:
+            payload["ghost"] = practice.ghost.to_payload()
         self._publisher.publish_unicast(
             practice.connection_id,
             ServerMessage.PRACTICE_TEXT,
-            {
-                "practice_id": practice.practice_id,
-                "text_version_id": practice.text.text_version_id,
-                "title": practice.text.title,
-                "difficulty": practice.text.difficulty.value,
-                "content": practice.text.content,
-                "char_count": practice.text.char_count,
-            },
+            payload,
         )
         self._publisher.publish_unicast(
             practice.connection_id,
@@ -1149,6 +1283,7 @@ class ServerRuntime:
     def _logout(self, context: CommandContext) -> CommandOutcome:
         identity = self._sessions.lookup_connection(context.connection_id)
         self._sessions.logout(context.connection_id)
+        self._clear_guest_ghosts(identity.session_id)
         self._cancel_active_practice(identity.session_id)
         self._remove_room_membership(
             identity.session_id, reason="LOGOUT", now_ns=context.received_at_ns,
@@ -1317,6 +1452,18 @@ class ServerRuntime:
                 page=fields["page"],
                 page_size=fields["page_size"],
             )
+        except RaceStoreUnavailable:
+            raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
+
+    def _query_practice_ghosts(self, job: WorkerJob) -> dict[str, object]:
+        fields = job.copy_data()
+        difficulty = fields["difficulty"]
+        try:
+            ghosts = self._race_repo.get_best_solo_ghosts(
+                account_id=fields["account_id"],
+                difficulty=Difficulty(difficulty),
+            )
+            return {"difficulty": difficulty, "ghosts": ghosts}
         except RaceStoreUnavailable:
             raise WorkerJobRejected(ErrorCode.DATABASE_UNAVAILABLE) from None
 
@@ -1585,6 +1732,30 @@ class ServerRuntime:
                 if completion.succeeded
                 else CommandOutcome.err(completion.error_code)
             )
+            if pending.command is ClientCommand.PRACTICE_START:
+                if completion.succeeded and snapshot.role is not None:
+                    try:
+                        practice, start_reply = self._finalize_practice_start(
+                            connection_id=connection_id,
+                            session_id=pending.session_id,
+                            role=snapshot.role,
+                            account_id=self._sessions.account_id_for_session(pending.session_id),
+                            difficulty=Difficulty(str(reply_data["difficulty"])),
+                            with_ghost=True,
+                            db_ghosts=reply_data.get("ghosts"),
+                        )
+                    except CommandRejected as error:
+                        outcome = CommandOutcome.err(error.code)
+                        self._publisher.publish_reply(connection_id, pending.command, pending.request_id, outcome)
+                    else:
+                        self._publisher.publish_reply(
+                            connection_id, pending.command, pending.request_id, CommandOutcome.ok(start_reply),
+                        )
+                        self._publish_practice_started(practice, now_ns=event.received_at_ns)
+                        self._publish_online_update(exclude_connection_id=connection_id)
+                else:
+                    self._publisher.publish_reply(connection_id, pending.command, pending.request_id, outcome)
+                return
             self._publisher.publish_reply(connection_id, pending.command, pending.request_id, outcome)
             if completion.succeeded and pending.command is ClientCommand.UPDATE_PROFILE:
                 self._publish_online_update(exclude_connection_id=connection_id)
@@ -1623,6 +1794,7 @@ class ServerRuntime:
         self._heartbeats.pop(connection_id, None)
         identity = self._sessions.disconnected(connection_id)
         if identity is not None:
+            self._clear_guest_ghosts(identity.session_id)
             self._cancel_active_practice(identity.session_id)
             self._remove_room_membership(
                 identity.session_id, reason=reason, now_ns=now_ns,

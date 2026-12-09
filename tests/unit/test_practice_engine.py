@@ -140,6 +140,7 @@ class TestPracticeEngine(unittest.TestCase):
         expected_correct = len(text) - 1  # only missing 'ế'->'e' differs
         self.assertEqual(effect.correct_chars, expected_correct)
         self.assertEqual(effect.accuracy, round((100.0 * expected_correct) / len(typed), 2))
+        self.assertEqual(effect.mistakes, (("ế", 1),))
 
 
 class _FakeSession:
@@ -233,13 +234,16 @@ class _StubPracticeController:
     def __init__(self) -> None:
         self.events: list[DecodedMessage] = []
         self.finished_calls: list[tuple[str, str]] = []
+        self.start_calls: list[tuple[Difficulty, bool]] = []
 
-    def start(self, difficulty: Difficulty) -> PracticeStarted:
+    def start(self, difficulty: Difficulty, *, with_ghost: bool = True) -> PracticeStarted:
+        self.start_calls.append((difficulty, with_ghost))
         return PracticeStarted("p-1", difficulty, "COUNTDOWN")
 
     def finish(self, practice_id: str, content: str) -> PracticeFinishResult:
         self.finished_calls.append((practice_id, content))
-        return PracticeFinishResult(practice_id, "COMPLETED", 72.0, 100.0, 5, 5, 833, True)
+        mistakes = (("ế", 1),) if "Tieng" in content else ()
+        return PracticeFinishResult(practice_id, "COMPLETED", 72.0, 95.0, 17, 18, 833, True, mistakes)
 
     def cancel(self, _practice_id: str) -> None:
         return None
@@ -365,6 +369,95 @@ class TestPracticeView(unittest.TestCase):
         view._evaluate_input()
         self.assertEqual(str(view.finish_button.cget("state")), "disabled")
         self.assertIn("dư 1 từ", view.message.get())
+
+    def test_practice_view_ghost_lane_and_weak_keys_accumulation(self) -> None:
+        stub = _StubPracticeController()
+        sync_submit = lambda fn, on_ok, on_error=None: on_ok(fn())
+        view = PracticeView(
+            self.root,
+            stub,  # type: ignore[arg-type]
+            role=Role.GUEST,
+            font_family="Segoe UI",
+            submit=sync_submit,
+            on_login_screen=lambda _: None,
+            on_leave=lambda _m, _f: None,
+        )
+        view.start_button.invoke()
+        self.assertEqual(stub.start_calls[-1], (Difficulty.EASY, True))
+
+        view.handle_event(DecodedMessage(
+            ServerMessage.PRACTICE_TEXT,
+            {
+                "practice_id": "p-1",
+                "text_version_id": "tv-1",
+                "title": "Mẫu",
+                "difficulty": "EASY",
+                "content": "Tiếng Việt đẹp lắm",
+                "char_count": 18,
+                "ghost": {
+                    "name": "Bóng ma (Khach)",
+                    "wpm": 60.0,
+                    "accuracy": 100.0,
+                    "correct_chars": 18,
+                    "duration_ms": 3600,
+                },
+            },
+        ))
+        self.assertIn("60.0 WPM", view.ghost_status_var.get())
+        view.handle_event(DecodedMessage(
+            ServerMessage.PRACTICE_GO,
+            {"practice_id": "p-1", "time_limit": 180},
+        ))
+        view.typing_input.insert("1.0", "Tieng Việt đẹp lắm")
+        view._evaluate_input()
+        view.pack(fill="both", expand=True)
+        self.root.geometry("960x640")
+        self.root.update_idletasks()
+        self.assertGreater(view.ghost_canvas.winfo_reqheight(), 60)
+        self.assertGreater(view.typing_input.winfo_reqheight(), 30)
+        self.assertLessEqual(view.winfo_reqheight(), 640)
+        view.finish_button.invoke()
+        self.assertIn("'ế' (1)", view.weak_keys_var.get())
+        self.assertIn("Vượt bóng ma", view.hint_var.get())
+
+        view.ghost_enabled_var.set(False)
+        view._on_ghost_toggled()
+        self.assertIn("Đang tắt", view.ghost_status_var.get())
+        view.start_button.invoke()
+        self.assertEqual(stub.start_calls[-1], (Difficulty.EASY, False))
+
+    def test_practice_view_preserves_typing_input_and_finish_on_compact_window(self) -> None:
+        stub = _StubPracticeController()
+        sync_submit = lambda fn, on_ok, on_error=None: on_ok(fn())
+        player_view = PracticeView(
+            self.root,
+            stub,  # type: ignore[arg-type]
+            role=Role.PLAYER,
+            font_family="Segoe UI",
+            submit=sync_submit,
+            on_login_screen=lambda _: None,
+            on_leave=lambda _m, _f: None,
+        )
+        player_view.pack(fill="both", expand=True, padx=28, pady=22)
+        try:
+            self.root.attributes("-alpha", 0.0)
+        except tk.TclError:
+            pass
+        try:
+            for width, height in ((960, 640), (1280, 720)):
+                with self.subTest(size=(width, height)):
+                    self.root.geometry(f"{width}x{height}")
+                    self.root.deiconify()
+                    self.root.update_idletasks()
+                    self.root.update()
+                    self.assertGreaterEqual(player_view.typing_input.winfo_height(), 50)
+                    self.assertGreater(player_view.finish_button.winfo_height(), 0)
+                    btn_bottom = player_view.finish_button.winfo_rooty() + player_view.finish_button.winfo_height()
+                    view_bottom = player_view.winfo_rooty() + player_view.winfo_height()
+                    self.assertLessEqual(btn_bottom, view_bottom)
+        finally:
+            self.root.withdraw()
+            player_view.destroy()
 
 
 if __name__ == "__main__":

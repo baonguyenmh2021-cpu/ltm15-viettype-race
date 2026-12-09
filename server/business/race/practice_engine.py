@@ -13,6 +13,26 @@ from server.business.race.models import TextPassage
 from server.business.race.scoring_engine import NANOSECONDS_PER_SECOND, ScoringEngine
 
 
+@dataclass(frozen=True, slots=True)
+class PracticeGhost:
+    """Personal-best Ghost benchmark metadata for Solo Practice replay."""
+
+    name: str
+    wpm: float
+    accuracy: float
+    correct_chars: int
+    duration_ms: int
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "wpm": self.wpm,
+            "accuracy": self.accuracy,
+            "correct_chars": self.correct_chars,
+            "duration_ms": self.duration_ms,
+        }
+
+
 @dataclass(slots=True)
 class PracticeSession:
     """Mutable coordinator-owned state for one active solo practice run."""
@@ -31,6 +51,7 @@ class PracticeSession:
     deadline_ns: int | None = None
     started_at_utc: datetime | None = None
     finished_at_utc: datetime | None = None
+    ghost: PracticeGhost | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +95,7 @@ class PracticeFinishEffect:
     accuracy: float
     started_at_utc: datetime
     finished_at_utc: datetime
+    mistakes: tuple[tuple[str, int], ...] = ()
 
 
 type PracticeCountdownStepEffect = PracticeCountdownTickEffect | PracticeStartedEffect
@@ -124,6 +146,7 @@ class PracticeEngine:
         role: Role,
         account_id: int | None,
         text: TextPassage,
+        ghost: PracticeGhost | None = None,
     ) -> PracticeSession:
         self._assert_owner()
         if session_id in self._active_by_session:
@@ -140,6 +163,7 @@ class PracticeEngine:
             countdown_remaining=self._countdown_seconds,
             time_limit_seconds=self._time_limit_seconds,
             generation=1,
+            ghost=ghost,
         )
         self._by_id[practice_id] = session
         self._active_by_session[session_id] = practice_id
@@ -230,6 +254,7 @@ class PracticeEngine:
             accuracy=score.accuracy,
             started_at_utc=session.started_at_utc or now_utc,
             finished_at_utc=now_utc,
+            mistakes=score.mistakes,
         )
 
     def cancel(self, *, session_id: str, practice_id: str) -> PracticeSession:

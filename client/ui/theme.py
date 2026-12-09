@@ -494,6 +494,19 @@ def configure_ttk_styles(
         foreground=[("readonly", p.TEXT), ("disabled", p.MUTED)],
     )
 
+    style.configure(
+        "TCheckbutton",
+        background=p.BACKGROUND,
+        foreground=p.TEXT,
+        font=(font_family, 9, "bold"),
+        focuscolor=p.BLUE_LIGHT,
+    )
+    style.map(
+        "TCheckbutton",
+        background=[("active", p.BACKGROUND), ("disabled", p.BACKGROUND)],
+        foreground=[("disabled", p.MUTED)],
+    )
+
     # Tables (Treeview)
     style.configure(
         "Servers.Treeview",

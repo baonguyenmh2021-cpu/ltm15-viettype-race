@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from common.constants import CHARS_PER_WORD, SECONDS_PER_MINUTE
 from common.error_codes import ErrorCode
-from common.text_utils import evaluate_typing_state
+from common.text_utils import evaluate_typing_state, extract_char_mistakes
 from server.application.command_dispatcher import CommandRejected
 
 
@@ -22,6 +22,7 @@ class ScoreResult:
     duration_ms: int
     wpm: float
     accuracy: float
+    mistakes: tuple[tuple[str, int], ...] = ()
 
 
 class ScoringEngine:
@@ -42,6 +43,7 @@ class ScoringEngine:
         wpm = round((correct_chars / CHARS_PER_WORD) / minutes, 2)
         accuracy_denom = max(total_chars, state.typed_length)
         accuracy = round((100.0 * correct_chars) / accuracy_denom, 2)
+        mistakes = extract_char_mistakes(target, typed)
         return ScoreResult(
             correct_chars=correct_chars,
             total_chars=total_chars,
@@ -49,4 +51,5 @@ class ScoringEngine:
             duration_ms=duration_ms,
             wpm=wpm,
             accuracy=accuracy,
+            mistakes=mistakes,
         )

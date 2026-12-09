@@ -20,14 +20,37 @@ def format_typing_metrics(snap: "TypingSnapshot") -> str:
     )
 
 
+def parse_char_mistakes(raw: object) -> tuple[tuple[str, int], ...]:
+    """Decode wire mistake records [{'char': str, 'count': int}, ...] safely."""
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        return ()
+    parsed: list[tuple[str, int]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        char = item.get("char")
+        count = item.get("count")
+        if isinstance(char, str) and char and type(count) is int and count > 0:
+            parsed.append((char, count))
+    return tuple(sorted(parsed, key=lambda pair: (-pair[1], pair[0])))
+
+
+def format_char_mistakes(mistakes: Sequence[tuple[str, int]], *, limit: int = 5) -> str:
+    """Render top mistyped/missed characters concisely for Vietnamese UI labels."""
+    if not mistakes:
+        return "Không có ký tự sai"
+    ordered = sorted(mistakes, key=lambda pair: (-pair[1], pair[0]))[:max(1, limit)]
+    return ", ".join(f"'{char}' ({count})" for char, count in ordered)
+
+
 def describe_typing_feedback(snap: "TypingSnapshot", *, ready_hint: str) -> tuple[str, bool, str]:
     """Return (hint_text, is_ready, warning_message) without nagging on extra intra-word chars."""
     if snap.finish_issue == "EXTRA_WORDS":
-        extra_words = snap.typed_words - snap.target_words
+        extra_words = max(1, snap.typed_words - snap.target_words)
         return (
             "Đã mở khóa nhập liệu. Gõ tới từ cuối cùng và bấm Hoàn thành.",
             False,
-            f"Đã nhập dư {extra_words} từ (hoặc lỡ tách từ bằng dấu cách). Hãy xóa bớt trước khi Hoàn thành.",
+            f"Đã nhập dư {extra_words} từ. Hãy xóa bớt từ thừa trước khi Hoàn thành.",
         )
     if snap.finish_issue == "TOO_LONG":
         return (
