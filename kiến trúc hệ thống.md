@@ -152,10 +152,10 @@ Client chạy giao diện `Tkinter` trên **Main UI Thread** và tách toàn b�
 - **Lobby (`client/features/lobby/`)**: Xem danh sách phòng, lọc/làm mới, tạo phòng mới (`PUBLIC`/`PRIVATE`), vào phòng bằng ID hoặc mật khẩu.
 - **Room (`client/features/room/`)**: Danh sách thành viên, đổi độ khó (dành cho chủ phòng), nút Sẵn sàng / Hủy sẵn sàng, khung chat trong phòng.
 - **Race (`client/features/race/`)**:
-  - `typing_engine.py`: Kết hợp chuẩn hóa **Unicode NFC** với **thuật toán so khớp neo theo ranh giới từ (`common/text_utils.py`)** chống lệch dây chuyền khi gõ sai/thiếu/dư chữ hoặc dư dấu cách liên tiếp; cho phép hoàn thành khi gõ tới & xong từ cuối cùng, tính Accuracy theo `max(total_chars, len(typed_nfc))` và WPM tạm thời.
-  - `race_canvas.py`: Vẽ đường đua trực quan cập nhật tiến độ các xe/người chơi theo gói `RACE` từ Server (tự đổi màu theo theme hiện hành).
-  - `view.py` & `result_view.py`: Đồng hồ đếm ngược, vùng gõ văn bản highlight 3 tag (`correct`, `wrong`, `pending`), bảng kết quả chung cuộc sau trận và nút `Chơi lại` (`REPLAY`).
-- **Practice (`client/features/practice/`)**: Màn hình luyện tập đơn theo độ khó (dùng chung `TypingEngine` neo theo từ) và lịch sử luyện tập cá nhân.
+  - `typing_engine.py`: Kết hợp chuẩn hóa **Unicode NFC** với **thuật toán ghép từ DP neo theo ranh giới từ (`common/text_utils.py`)** chống lệch dây chuyền khi gõ sai/thiếu/dư chữ, dư dấu cách liên tiếp, hoặc **quên/bấm dư 1 dấu cách giữa/trong từ**; hỗ trợ hoàn thành khi gõ tới & xong từ cuối cùng, tính Accuracy theo `max(total_chars, len(typed_nfc))`, WPM tạm thời và format danh sách phím hay sai (`parse_char_mistakes`, `format_char_mistakes`).
+  - `race_canvas.py`: Vẽ đường đua trực quan cập nhật tiến độ các xe/người chơi theo gói `RACE` từ Server (tự co gọn `compact` khi `>= 4` người, giới hạn chiều cao kèm thanh cuộn khi `5–8` người, hỗ trợ làn xe Ghost nét đứt màu tím và tự đổi màu theo theme hiện hành).
+  - `view.py` & `result_view.py`: Đồng hồ đếm ngược, bố cục `grid` cố định chiều cao `typing_input`, thanh cuộn dọc cho `target_text`/`typing_input`, vùng gõ highlight 3 tag (`correct`, `wrong`, `pending`), bảng kết quả chung cuộc hiển thị ký tự hay sai lượt chơi và nút `Chơi lại` (`REPLAY`).
+- **Practice (`client/features/practice/`)**: Màn hình luyện tập đơn theo độ khó, đường đua 2 làn thu gọn kèm **Đua với bóng ma (*Ghost Racer*)** từ kỷ lục cá nhân (DB `solo_results` hoặc RAM cache cho Guest/offline-DB), cộng dồn **thống kê phím hay gõ sai theo phiên** và lịch sử luyện tập cá nhân.
 - **Chat & Online (`client/features/chat/`)**: Danh sách người chơi trực tuyến, **Kênh chat chung (`CHAT_GLOBAL` / `GLOBAL_MESSAGE`)** ghim sẵn mặc định cùng **Chat riêng 1-1 (`CHAT_PRIVATE`)** và bộ đếm tin chưa đọc (`(X mới)`).
 - **Profile & Ranking (`client/features/profile/`, `client/features/ranking/`)**: Hồ sơ & đổi mật khẩu; Bảng xếp hạng tuần (`leaderboard_view.py`), Lịch sử thi đấu (`history_view.py`), Kỷ lục cá nhân (`records_view.py`), Thống kê hiệu suất (`performance_view.py`).
 - **Admin Portal (`client/features/admin/`)**: 3 tab quản trị dành riêng cho `ADMIN`:
@@ -367,8 +367,8 @@ ltm15-viettype-race/
 │   ├── __init__.py
 │   ├── fixtures/.gitkeep
 │   ├── helpers/__init__.py
-│   ├── unit/                                     # 45 file unit test (495 ca) cho common, network, application, business, client, UI/theme, experiments
-│   └── integration/                              # 12 file integration test (92 ca) nối socket TCP/UDP thật & full luồng nghiệp vụ
+│   ├── unit/                                     # 45 file unit test (501 ca) cho common, network, application, business, client, UI/theme, experiments
+│   └── integration/                              # 12 file integration test (93 ca) nối socket TCP/UDP thật & full luồng nghiệp vụ
 │
 ├── data/                                         # Dữ liệu runtime cục bộ (data/texts/*.txt, data/ui_theme.json — không commit)
 ├── docker/                                       # Thư mục cấu hình container (postgres, pgadmin)
@@ -436,10 +436,14 @@ Dự án gồm **5 thành viên**, mỗi thành viên làm việc trên nhánh `
   - **Giao diện Client**: `client/features/admin/` (`controller.py`, `view.py` với 3 tab Văn bản thi đấu / Tài khoản / Thống kê hệ thống), `client/features/ranking/performance_view.py` (tab *Hiệu suất* trên Sidebar), phân nhánh giao diện đăng nhập Admin trong `client/features/connection/view.py` và `client/features/auth/view.py`.
   - **Kiểm thử**: `tests/unit/test_admin_and_performance.py`, `tests/integration/test_admin_and_performance_flow.py`.
 
-### 7.6. Các nâng cấp chung sau tích hợp (`main` → `feat/word-aligned-typing` → `feat/global-chat`)
+### 7.6. Các nâng cấp chung sau tích hợp (`main` → `feat/word-aligned-typing` → `feat/global-chat` → `feat/weak-keys-and-ghost`)
 - **Giao diện đa chủ đề (4 theme màu live)** (`main`, commit `d1dc947`): Thiết kế live theme engine trong `client/ui/theme.py` + kết nối toàn bộ 16 file giao diện, lưu cấu hình `data/ui_theme.json`, bổ sung `tests/unit/test_ui_theme.py`.
 - **So khớp gõ phím neo theo ranh giới từ & công thức Accuracy công bằng** (`feat/word-aligned-typing`, commit `1ea484a`): Nâng cấp `common/text_utils.py`, `typing_engine.py`, `scoring_engine.py`, `race/view.py`, `practice/view.py`, `tests/unit/test_scoring_and_progress.py`, `test_race_view.py`, `test_practice_engine.py` và `tests/integration/test_race_lifecycle.py`.
-- **Kênh chat chung (`CHAT_GLOBAL` / `GLOBAL_MESSAGE`) & Tài liệu đồ án** (`feat/global-chat`, commit `8ab58d3`, `8bacc9d`): Bổ sung lệnh giao thức VTRP, broadcast `Audience.PARTICIPANTS`, UI `OnlineChatView` ghim sẵn kênh chung + badge tin chưa đọc, cập nhật `README.md` (Tailscale, `--loss` & mô phỏng mạng) và soạn `bao_cao_nhap.md`.
+- **Kênh chat chung (`CHAT_GLOBAL` / `GLOBAL_MESSAGE`) & Tài liệu đồ án** (`feat/global-chat`, commit `8ab58d3`, `8bacc9d`, `741673f`): Bổ sung lệnh giao thức VTRP, broadcast `Audience.PARTICIPANTS`, UI `OnlineChatView` ghim sẵn kênh chung + badge tin chưa đọc, cập nhật `README.md` (Tailscale, `--loss` & mô phỏng mạng) và soạn `bao_cao_nhap.md`.
+- **Thống kê phím hay sai, Ghost Racer, Ghép từ DP & Tối ưu UI 4–8 người** (`feat/weak-keys-and-ghost`, commit `433a65d` trở đi):
+  - *Thống kê ký tự sai (`extract_char_mistakes`)*: Chạy tại `common/text_utils.py` sau khi nộp bài (`ScoringEngine.calculate`), trả `"mistakes"` trong `PRACTICE_FINISH`/`FINISH`, hiển thị trong `PracticeView` (cộng dồn phiên) và `RaceView`/`ResultView` mà không làm thay đổi số lượng lệnh VTRP hay schema DB.
+  - *Ghost Racer*: Thêm tùy chọn `with_ghost` trong `common/validators.py` (`PRACTICE_START`), truy vấn bất đồng bộ kỷ lục từ bảng `solo_results` hiện có qua `BackgroundWorkerPool` (`RaceRepository.get_best_solo_ghosts`) kèm cache RAM cho Guest/offline-DB trong `server/runtime.py`, chọn ưu tiên bài đã có kỷ lục (`TextProvider.select_for_practice`), và hiển thị đường đua 2 làn trên `RaceCanvas` trong `PracticeView`.
+  - *Ghép từ DP & Bố cục `4–8` người*: Mở rộng `_align_word_sequences` xử lý thiếu/dư 1 khoảng trắng (`merge_target`/`split_typed`), tự động thu gọn `RaceCanvas` từ `>= 4` người + thanh cuộn cho `5–8` người, cố định chiều cao `typing_input` bằng `grid` + scrollbar trên `RaceView` và `PracticeView`.
 
 ---
 

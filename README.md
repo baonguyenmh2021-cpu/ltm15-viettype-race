@@ -19,12 +19,12 @@ Hệ thống xây dựng theo mô hình **Client–Server** sử dụng **TCP So
 ### Sảnh chờ, Phòng đua & Đua gõ tiếng Việt thời gian thực
 - Tạo phòng **PUBLIC** hoặc **PRIVATE** (có mật khẩu), tìm kiếm/làm mới danh sách phòng, thiết lập độ khó văn bản (`EASY` 50–100 ký tự, `MEDIUM` 101–250 ký tự, `HARD` 251–500 ký tự).
 - Điều phối trạng thái sẵn sàng (`READY` / `UNREADY`), đếm ngược `3..2..1..GO!`, tự động bắt đầu sau 30 giây chờ khi đủ từ 2 người trở lên.
-- Chuẩn hóa tiếng Việt **Unicode NFC** ở cả Client và Server, kết hợp thuật toán **so khớp neo theo ranh giới từ (khoảng trắng) + căn chỉnh ký tự trong từng cặp từ** ([`common/text_utils.py`](common/text_utils.py)) giúp gõ sai/thiếu/dư chữ hay dư nhiều dấu cách liên tiếp không làm trượt dây chuyền các từ phía sau.
-- Giới hạn tần suất gửi tiến độ phía Client (`ProgressLimiter` tối đa 5 `PROGRESS`/giây) và gom broadcast trạng thái đường đua từ Server mỗi **200 ms** (`RACE` snapshot) hiển thị trên `RaceCanvas`.
-- Cho phép nộp bài khi gõ tới và hoàn tất từ cuối cùng (chặn `INVALID_FINISH_LENGTH` khi rỗng, thiếu từ/thiếu quá nhiều, dư từ hoặc vượt giới hạn độ dài an toàn), tính **WPM** theo đồng hồ `time.monotonic_ns()` của Server và tính **Accuracy** theo `max(total_chars, len(typed_nfc))`, ghi nhận **DNF** khi mất kết nối / rời phòng / quá giờ (`180s`) và lưu kết quả bất đồng bộ qua `DbWriter`.
+- Chuẩn hóa tiếng Việt **Unicode NFC** ở cả Client và Server, kết hợp thuật toán **ghép từ DP theo ranh giới từ (`_align_word_sequences`) + căn chỉnh ký tự trong từng cặp từ** ([`common/text_utils.py`](common/text_utils.py)) giúp gõ sai/thiếu/dư chữ, dư dấu cách liên tiếp, hay **lỡ quên/bấm dư 1 dấu cách giữa/trong từ** không làm trượt dây chuyền các từ phía sau.
+- Giới hạn tần suất gửi tiến độ phía Client (`ProgressLimiter` tối đa 5 `PROGRESS`/giây) và gom broadcast trạng thái đường đua từ Server mỗi **200 ms** (`RACE` snapshot) hiển thị trên `RaceCanvas` (tự thu gọn & có thanh cuộn dọc mượt khi phòng có `4–8` người chơi).
+- Cho phép nộp bài khi gõ tới và hoàn tất từ cuối cùng (chặn `INVALID_FINISH_LENGTH` khi rỗng, thiếu từ/thiếu quá nhiều, dư từ hoặc vượt giới hạn độ dài an toàn), tính **WPM** theo đồng hồ `time.monotonic_ns()` của Server, tính **Accuracy** theo `max(total_chars, len(typed_nfc))`, và trả về **thống kê các ký tự hay gõ sai** (`mistakes`) hiển thị ngay khi về đích, ghi nhận **DNF** khi mất kết nối / rời phòng / quá giờ (`180s`) và lưu kết quả bất đồng bộ qua `DbWriter`.
 
-### Luyện tập đơn, Chat & Hồ sơ cá nhân
-- **Luyện tập đơn (Solo Practice)**: luyện gõ độc lập theo độ khó, lưu lịch sử luyện tập vào bảng `solo_results` (tách biệt khỏi bảng xếp hạng đối kháng).
+### Luyện tập đơn, Ghost Racer, Chat & Hồ sơ cá nhân
+- **Luyện tập đơn (Solo Practice) kèm Ghost Racer & Thống kê phím sai**: luyện gõ độc lập theo độ khó, lưu lịch sử vào bảng `solo_results` (cho `PLAYER`), bật/tắt **Đua với bóng ma (*Ghost Racer*)** so tốc độ trực tiếp trên đường đua 2 làn từ kỷ lục cá nhân tốt nhất (PostgreSQL `solo_results` + cache RAM dự phòng cho Guest/offline-DB), đồng thời thống kê và cộng dồn **các ký tự hay gõ sai** theo từng lượt và cả phiên luyện tập.
 - **Trực tuyến & Chat toàn diện**: xem danh sách người chơi online (`LIST_ONLINE`, push `ONLINE_UPDATE`), **Kênh chat chung (Global Chat)** toàn server (`CHAT_GLOBAL` / `GLOBAL_MESSAGE` mở mặc định), **Chat riêng 1-1** (`CHAT_PRIVATE` / `PRIVATE_MESSAGE`) kèm badge đếm tin chưa đọc, và **Chat trong phòng** (`CHAT_ROOM` / `CHAT_MESSAGE`).
 - **Hồ sơ & Thành tích**: cập nhật tên hiển thị (`UPDATE_PROFILE`), đổi mật khẩu (`CHANGE_PASSWORD`), xem **Bảng xếp hạng tuần** (`GET_LEADERBOARD`), **Kỷ lục cá nhân** (`GET_RECORDS`), **Lịch sử đấu & chi tiết trận** (`GET_HISTORY`, `GET_RACE_DETAIL`), và **Thống kê hiệu suất** (`GET_PERFORMANCE`).
 
@@ -45,7 +45,7 @@ Hệ thống xây dựng theo mô hình **Client–Server** sử dụng **TCP So
 | **My** | `feature_branch_My` | `#5` | Danh sách **Online & Chat thời gian thực** (`LIST_ONLINE`, `ONLINE_UPDATE`, `CHAT_ROOM`, `CHAT_PRIVATE`, `client/features/chat/`); Bộ **Thực nghiệm mạng** (`experiments/`: TCP RTT, UDP Loss, Progress Sync) và báo cáo kết quả |
 | **Trang** | `feature_branch_Trang` | `#6` | **Cổng Quản trị Admin** (quản lý văn bản có versioning + SHA-256, quản lý khóa/mở tài khoản, thống kê hệ thống, `client/features/admin/`); **Thống kê hiệu suất người chơi** (`GET_PERFORMANCE`, `client/features/ranking/performance_view.py`) |
 
-> Chi tiết danh sách từng file, trách nhiệm kỹ thuật và các nâng cấp mở rộng sau tích hợp (Multi-Theme UI, so khớp gõ phím neo theo từ, Chat chung `CHAT_GLOBAL`) xem tại **[kiến trúc hệ thống.md](kiến%20trúc%20hệ%20thống.md)** và **[bao_cao_nhap.md](bao_cao_nhap.md)**.
+> Chi tiết danh sách từng file, trách nhiệm kỹ thuật và các nâng cấp mở rộng sau tích hợp (Multi-Theme UI, so khớp gõ phím neo theo từ, Chat chung `CHAT_GLOBAL`, Thống kê phím sai & Ghost Racer) xem tại **[kiến trúc hệ thống.md](kiến%20trúc%20hệ%20thống.md)** và **[bao_cao_nhap.md](bao_cao_nhap.md)**.
 
 ---
 
@@ -77,7 +77,7 @@ ltm15-viettype-race/
 ├── client/                    # Ứng dụng Desktop Tkinter (4 theme màu), ClientSession, Workers, Controllers & Views
 ├── database/                  # Schema & query chuẩn cho PostgreSQL và SQLite + script test SQLite
 ├── experiments/               # 3 thực nghiệm mạng (TCP RTT, UDP Loss, Progress Sync) & kết quả JSON/CSV
-├── tests/                     # 45 file unit test (495 ca) + 12 file integration test (92 ca)
+├── tests/                     # 45 file unit test (501 ca) + 12 file integration test (93 ca)
 ├── data/                      # Dữ liệu cục bộ runtime (văn bản .txt của Admin, ui_theme.json — không commit)
 ├── docker/                    # Cấu hình Docker (postgres, pgadmin)
 ├── docs/                      # Bộ tài liệu thiết kế dự án (đề bài gốc, SRS, Use Cases, Protocol, Kiến trúc, DB, Workflow, UI/UX)
@@ -236,10 +236,10 @@ Sau khi `TcpTestSucceeded : True`, mở Client (`.\.venv\Scripts\python.exe -m c
 ### Chạy Bộ Kiểm thử Tự động (Unit & Integration Tests)
 
 ```powershell
-# Chạy toàn bộ 45 bộ unit test (495 ca)
+# Chạy toàn bộ 45 bộ unit test (501 ca)
 .\.venv\Scripts\python.exe -m unittest discover -s tests/unit
 
-# Chạy toàn bộ 12 bộ integration test (92 ca; 12 ca Postgres tự skip nếu chưa đặt LTM15_TEST_POSTGRES_DSN)
+# Chạy toàn bộ 12 bộ integration test (93 ca; 12 ca Postgres tự skip nếu chưa đặt LTM15_TEST_POSTGRES_DSN)
 .\.venv\Scripts\python.exe -m unittest discover -s tests/integration
 
 # Chạy toàn bộ suite
@@ -290,4 +290,5 @@ Sau khi `TcpTestSucceeded : True`, mở Client (`.\.venv\Scripts\python.exe -m c
 - Các nhánh tính năng bổ sung mới:
   - `feat/word-aligned-typing`: Nâng cấp so khớp gõ phím tiếng Việt neo theo từ & công thức Accuracy công bằng.
   - `feat/global-chat`: Bổ sung Kênh chat chung (`CHAT_GLOBAL` / `GLOBAL_MESSAGE`) kèm thông báo tin chưa đọc *(bao gồm các nâng cấp UI đa chủ đề và word-aligned typing)*.
+  - `feat/weak-keys-and-ghost`: Bổ sung **Thống kê phím hay gõ sai** (`extract_char_mistakes`), **Đua với bóng ma (*Ghost Racer*)** trong Luyện tập cá nhân, **ghép từ DP chống thiếu/dư dấu cách giữa từ**, và **tối ưu đường đua `RaceCanvas` + khung nhập liệu cho phòng 4–8 người**.
 - **Quy định**: Không commit `.env`, `.venv/`, `.vscode/`, `__pycache__/`, `data/texts/*.txt`, `data/ui_theme.json`; mọi thay đổi giao thức/lõi phải vượt qua toàn bộ bộ test trước khi merge.

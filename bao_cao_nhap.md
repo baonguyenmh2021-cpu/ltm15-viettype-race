@@ -184,17 +184,20 @@ Thay vì dùng khóa phân tán (`Lock`) chằng chịt trên từng đối tư�
    - Nếu hai thí sinh về đích gần như cùng lúc, thứ tự nhận trên luồng đơn `ApplicationCoordinator` quyết định thứ hạng dứt khoát; ai rớt mạng trước khi `FINISH` tự chuyển sang `DNF`.
 3. **Chuẩn hóa tiếng Việt NFC và thuật toán so khớp neo theo từ (`common/text_utils.py`):**
    - Toàn bộ chuỗi mục tiêu và chuỗi người dùng gõ được chuẩn hóa `unicodedata.normalize("NFC", ...)` trước khi đối chiếu, khắc phục sai lệch giữa bộ gõ Telex/VNI xuất tổ hợp NFD vs dựng sẵn NFC.
-   - **Cải tiến chống lệch dây chuyền:** Thay vì so từng chỉ mục tuyệt đối (làm đỏ toàn bộ đoạn văn phía sau nếu người chơi lỡ gõ thiếu/dư 1 chữ hoặc bấm dư 2 dấu cách), hàm `evaluate_typing_state()` neo theo ranh giới khoảng trắng (`\S+`), gom các dấu cách thừa liên tiếp vào khoảng phân cách, rồi chạy **căn chỉnh ký tự bên trong từng cặp từ** bằng quy hoạch động (phân biệt từ đang gõ dở `in_progress` để phần đuôi chưa chạm tới vẫn giữ màu `pending`).
-   - Điều kiện nộp bài cho phép hoàn thành khi gõ tới và hoàn tất từ cuối cùng (`typed_words == target_words`, độ dài đạt ngưỡng tối thiểu `>= ceil(0.7 * total_chars)` và `<= total_chars + max(20, total_chars // 2)`), đồng thời tính Accuracy bằng `correct_chars / max(total_chars, len(typed_nfc))` ở cả Client lẫn Server để đảm bảo gõ thừa ký tự vẫn bị trừ `%` công bằng.
+   - **Cải tiến chống lệch dây chuyền (bao gồm cả thiếu/dư dấu cách):** Thay vì so từng chỉ mục tuyệt đối (làm đỏ toàn bộ đoạn văn phía sau nếu người chơi lỡ gõ thiếu/dư 1 chữ hoặc lỡ tay quên/thừa khoảng trắng), hàm `evaluate_typing_state()` sử dụng thuật toán quy hoạch động ghép từ `_align_word_sequences()` kết hợp căn chỉnh ký tự trong từng từ `_align_word()`: vừa gom dấu cách thừa liên tiếp, vừa tự nhận diện gộp 2 từ liền nhau khi quên 1 dấu cách (`merge_target`) hoặc tách đôi 1 từ khi bấm nhầm dấu cách vào giữa (`split_typed`), đồng thời trích xuất danh sách **ký tự hay gõ sai** (`extract_char_mistakes()`) sau khi nộp bài (tránh đếm nhầm lúc đang bỏ dấu Telex/VNI).
+   - Điều kiện nộp bài cho phép hoàn thành khi gõ tới và hoàn tất từ cuối cùng (không bỏ sót từ, không dư từ ngoài lề, đạt ngưỡng độ dài tối thiểu `>= ceil(0.7 * total_chars)` và `<= total_chars + max(20, total_chars // 2)`), đồng thời tính Accuracy bằng `correct_chars / max(total_chars, len(typed_nfc))` ở cả Client lẫn Server để đảm bảo gõ thừa ký tự/khoảng trắng vẫn bị trừ `%` công bằng.
+4. **Tính năng mở rộng trong Luyện tập đơn — Ghost Racer & Thống kê phím sai:**
+   - Khi bật tùy chọn **Đua bóng ma** (`PRACTICE_START` với `with_ghost=True`), Server truy vấn bất đồng bộ kỷ lục cá nhân nhanh nhất của người chơi từ bảng `solo_results` (qua `BackgroundWorkerPool`, kết hợp cache RAM cho chế độ Guest/không DB) mà không chặn luồng `ApplicationCoordinator`, sau đó phát đường đua 2 làn (`Bạn` vs `Bóng ma`) trực tiếp trên `RaceCanvas` trong `PracticeView`.
+   - Khi có `4–8` người chơi thi đấu cùng phòng, `RaceCanvas` tự động chuyển sang chế độ thu gọn + thanh cuộn dọc (`> 4` người) kết hợp bố cục `grid` cố định chiều cao `minsize` giúp khung `typing_input` và nút `Hoàn thành` không bao giờ bị ép bẹp trên màn hình laptop.
 
 ---
 
 ## 5. Kiểm thử và Kết quả
 
 Hệ thống áp dụng kiểm thử tự động bằng `unittest` bao phủ toàn bộ 8 tầng kỹ thuật:
-- **Tổng hợp kết quả chạy thực tế sau bản cập nhật cuối cùng trên nhánh `feat/global-chat`:**
-  - **Unit Tests (`tests/unit/` — 45 tệp):** **495/495 ca Đạt (OK)** trong `27.148s` (`0` lỗi, `0` failure).
-  - **Integration Tests (`tests/integration/` — 12 tệp nối socket TCP/UDP loopback thật):** **92 ca** (`80` ca không phụ thuộc PostgreSQL **Đạt 100%**, `12` ca kết nối DB thật trong `test_server_runtime.py` tự động `skip` khi không đặt biến môi trường `LTM15_TEST_POSTGRES_DSN`).
+- **Tổng hợp kết quả chạy thực tế sau bản cập nhật cuối cùng trên nhánh `feat/weak-keys-and-ghost`:**
+  - **Unit Tests (`tests/unit/` — 45 tệp):** **501/501 ca Đạt (OK)** trong `44.065s` (`0` lỗi, `0` failure).
+  - **Integration Tests (`tests/integration/` — 12 tệp nối socket TCP/UDP loopback thật):** **93 ca** (`81` ca không phụ thuộc PostgreSQL **Đạt 100%** trong `65.972s`, `12` ca kết nối DB thật trong `test_server_runtime.py` tự động `skip` khi không đặt biến môi trường `LTM15_TEST_POSTGRES_DSN`).
 
 ### Bảng các nhóm ca kiểm thử trọng tâm (rút trích tiêu biểu)
 
@@ -202,13 +205,14 @@ Hệ thống áp dụng kiểm thử tự động bằng `unittest` bao phủ to
 |---|---|---|---|
 | **TC-01** | Đóng khung VTRP 43 lệnh Client / 23 ServerMessage / 58 ErrorCode, strict JSON | `test_commands.py`, `test_protocol.py`, `test_validators.py` | Đạt |
 | **TC-02** | Phòng thủ dữ liệu hỏng: UTF-8 lỗi, frame vượt `16,384B`, lệnh lạ, thiếu trường | `test_protocol.py`, `test_receive_worker.py`, `test_tcp_server.py` | Đạt (Server không dừng) |
-| **TC-03** | Chuẩn hóa tiếng Việt NFC vs NFD, so khớp neo từ khi thiếu/dư ký tự & dư dấu cách | `test_scoring_and_progress.py` | Đạt |
+| **TC-03** | Chuẩn hóa NFC vs NFD, ghép từ DP khi thiếu/dư ký tự & quên/thừa dấu cách, trích xuất phím sai | `test_scoring_and_progress.py` | Đạt |
 | **TC-04** | Sai trình tự lệnh: `FINISH` trước `GO`, `READY` sai trạng thái, `INVALID_FINISH_LENGTH` | `test_authorization.py`, `test_race_lifecycle.py` | Đạt (trả `ERR\|3`, `ERR\|306`) |
 | **TC-05** | Giới hạn tiến độ Client `ProgressLimiter` (`<= 5/s`) & gom `RACE` snapshot phía Server | `test_scoring_and_progress.py`, `test_race_lifecycle.py` | Đạt |
 | **TC-06** | Ngắt kết nối giữa trận → chuyển `DNF`, dọn phiên 1 lần, cho phép `REPLAY` | `test_race_lifecycle.py`, `test_application_lifecycle.py` | Đạt |
 | **TC-07** | UDP Discovery `DISCOVER/HERE` tự retry khi mô phỏng mất gói | `test_udp_discovery.py`, `test_udp_discovery_retry.py` | Đạt |
 | **TC-08** | Phân quyền `PLAYER`/`GUEST`/`ADMIN`, chat phòng / riêng / chung (`CHAT_GLOBAL`) | `test_authorization.py`, `test_chat_online_flow.py`, `test_admin_and_performance_flow.py` | Đạt |
-| **TC-09** | Giao diện Tkinter: đổi 4 theme live, khóa paste, `RoomView`, `RaceView`, `PracticeView`, `OnlineChatView` | `test_ui_theme.py`, `test_race_view.py`, `test_practice_engine.py`, `test_chat_and_online.py` | Đạt |
+| **TC-09** | Giao diện Tkinter: đổi 4 theme live, khóa paste, `RaceView` 4–8 người, `PracticeView` Ghost Racer & phím sai, `OnlineChatView` | `test_ui_theme.py`, `test_race_view.py`, `test_practice_engine.py`, `test_chat_and_online.py` | Đạt |
+| **TC-10** | Luồng Luyện tập đơn end-to-end: lưu `solo_results`, Ghost Racer (DB mock + RAM Guest) & `mistakes` | `test_practice_flow.py` | Đạt |
 
 ---
 
@@ -304,9 +308,9 @@ Test-NetConnection -ComputerName <TAILSCALE_IP_SERVER> -Port 9012
 
 ## 8. Kết luận và Hướng phát triển
 
-Đồ án **LTM15 — VietType Race** đã hoàn thành toàn bộ yêu cầu chung lẫn các yêu cầu đặc thù và điểm khó của đề tài: giao thức **VTRP v1.0** đầy đủ và chặt chẽ, máy chủ **Single-Writer Coordinator** chịu tải nhiều kết nối đồng thời không nghẽn luồng, chuẩn hóa **Unicode NFC** kết hợp thuật toán **so khớp neo theo từ** công bằng, **ProgressLimiter** + gom `RACE` mỗi `200 ms`, xử lý rớt mạng `DNF` gọn gàng và lưu trữ bền vững trên **PostgreSQL 18**. Ngoài ra, nhóm còn hoàn thiện nhiều phần mở rộng thực tế gồm **Phòng riêng có mật khẩu**, **Luyện tập đơn**, **Chat chung + Chat riêng**, **Cổng Quản trị Admin**, **Thống kê hiệu suất**, và **Giao diện đa chủ đề (4 theme màu)**.
+Đồ án **LTM15 — VietType Race** đã hoàn thành toàn bộ yêu cầu chung lẫn các yêu cầu đặc thù và điểm khó của đề tài: giao thức **VTRP v1.0** đầy đủ và chặt chẽ, máy chủ **Single-Writer Coordinator** chịu tải nhiều kết nối đồng thời không nghẽn luồng, chuẩn hóa **Unicode NFC** kết hợp thuật toán **ghép từ DP neo theo từ** (chịu lỗi thiếu/dư ký tự và thiếu/dư dấu cách), **ProgressLimiter** + gom `RACE` mỗi `200 ms`, xử lý rớt mạng `DNF` gọn gàng và lưu trữ bền vững trên **PostgreSQL 18**. Ngoài ra, nhóm còn hoàn thiện đầy đủ các tính năng mở rộng gồm **Phòng riêng có mật khẩu**, **Luyện tập đơn**, **Đua với "bóng ma" (*Ghost Racer*) từ kỷ lục cá nhân**, **Thống kê phím/ký tự hay gõ sai**, **Chat chung + Chat riêng**, **Cổng Quản trị Admin**, **Thống kê hiệu suất**, và **Giao diện đa chủ đề (4 theme màu)** hỗ trợ responsive 4–8 người chơi.
 
-Trong tương lai, hệ thống có thể mở rộng thêm chế độ đua với "bóng ma" (*ghost racer* từ kỷ lục cá nhân), thống kê các phím hay gõ sai theo từng cá nhân, và đóng gói thành tệp thực thi `.exe` độc lập bằng PyInstaller để người dùng cuối cài đặt thuận tiện hơn.
+Trong tương lai, hệ thống có thể mở rộng thêm việc lưu trữ thống kê lỗi từng phím dài hạn xuống PostgreSQL (theo bảng riêng qua lịch sử bài luyện tập), thêm chế độ phát lại quỹ đạo từng từ cho Ghost Racer, và đóng gói thành tệp thực thi `.exe` độc lập bằng PyInstaller để người dùng cuối cài đặt thuận tiện hơn.
 
 ---
 
@@ -321,10 +325,10 @@ Trong tương lai, hệ thống có thể mở rộng thêm chế độ đua v�
 | **Huyền** | `feature_branch_Huyen` (`#4`) | Nghiệp vụ & DB cho Hồ sơ cá nhân (`GET/UPDATE_PROFILE`, `CHANGE_PASSWORD`) và Chế độ Luyện tập đơn (`PracticeEngine`, `solo_results`), giao diện `ProfileView` & `PracticeView`, test `test_practice_engine.py` & `test_practice_flow.py` | `[Điền %]` |
 | **My** | `feature_branch_My` (`#5`) | Danh sách trực tuyến & Chat thời gian thực (`LIST_ONLINE`, `ONLINE_UPDATE`, `CHAT_ROOM`, `CHAT_PRIVATE`, `OnlineChatView`), bộ thực nghiệm mạng `experiments/` (TCP RTT, UDP Loss, Progress Sync), test chat & thực nghiệm | `[Điền %]` |
 | **Trang** | `feature_branch_Trang` (`#6`) | Cổng quản trị Admin (quản lý văn bản versioning + SHA-256, khóa/mở tài khoản, thống kê hệ thống) và Thống kê Hiệu suất người chơi (`GET_PERFORMANCE`, `PerformanceView`), `AdminView`, test admin & hiệu suất | `[Điền %]` |
-| *Nâng cấp chung sau tích hợp* | `main` → `feat/word-aligned-typing` → `feat/global-chat` | Cải tiến giao diện 4 theme (`theme.py`), so khớp gõ phím neo theo ranh giới từ (`text_utils.py`), bổ sung Chat chung (`CHAT_GLOBAL` / `GLOBAL_MESSAGE`) | *(Tổng 100%)* |
+| *Nâng cấp chung sau tích hợp* | `main` → `feat/word-aligned-typing` → `feat/global-chat` → `feat/weak-keys-and-ghost` | Giao diện 4 theme (`theme.py`), ghép từ DP chống thiếu/dư dấu cách (`text_utils.py`), Chat chung (`CHAT_GLOBAL`), Thống kê phím sai, Ghost Racer & tối ưu `RaceCanvas` 4–8 người | *(Tổng 100%)* |
 
 ### Phụ lục B. Thông tin mã nguồn Git & Khai báo sử dụng công cụ AI
 - **Kho lưu trữ GitHub:** `https://github.com/baonguyenmh2021-cpu/ltm15-viettype-race`
-- **Các nhánh chính:** `main`, `develop`, `feat/word-aligned-typing` (commit `1ea484a`), `feat/global-chat` (commit `8ab58d3`). *(Cập nhật mã commit cuối cùng khi chốt nộp bài: `[Điền hash commit cuối]`.)*
+- **Các nhánh chính:** `main`, `develop`, `feat/word-aligned-typing` (`1ea484a`), `feat/global-chat` (`741673f`), `feat/weak-keys-and-ghost` (`433a65d`). *(Cập nhật mã commit cuối cùng khi chốt merge vào `main`: `[Điền hash commit cuối]`.)*
 - **Khai báo sử dụng AI (theo quy định mục 5 & 7.1 đề bài):**
   - `[Nhóm ghi rõ các công cụ AI đã sử dụng trong quá trình làm bài (ví dụ: hỗ trợ sinh test case, rà soát cấu trúc tài liệu, cải tiến giao diện Tkinter, tối ưu thuật toán so khớp từ), đồng thời khẳng định mọi thành viên đã đọc hiểu, kiểm thử và có thể giải thích/chỉnh sửa trực tiếp phần mã mình phụ trách khi bảo vệ vấn đáp.]`
