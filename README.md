@@ -4,32 +4,34 @@
 
 Hệ thống xây dựng theo mô hình **Client–Server** sử dụng **TCP Socket** (giao thức tự định nghĩa **VTRP v1.0**) kết hợp **UDP Broadcast** để tự động tìm kiếm máy chủ trong mạng LAN, đồng bộ tiến độ thời gian thực qua **Single-Writer Coordinator** và lưu trữ dữ liệu bằng **PostgreSQL 18** (chạy qua Docker Compose).
 
-> Tài liệu chi tiết về thiết kế tổng thể, luồng xử lý đa luồng, giao thức VTRP, **kiến trúc thư mục chi tiết** và **bảng phân công công việc đầy đủ của 5 thành viên** được trình bày tại: **[kiến trúc hệ thống.md](ki%E1%BA%BFn%20tr%C3%BAc%20h%E1%BB%87%20th%E1%BB%91ng.md)**
+> Tài liệu chi tiết về thiết kế tổng thể, luồng xử lý đa luồng, giao thức VTRP, **kiến trúc thư mục chi tiết** và **bảng phân công công việc của 5 thành viên** được trình bày tại: **[kiến trúc hệ thống.md](kiến%20trúc%20hệ%20thống.md)**. Bản nháp báo cáo đồ án chuẩn cấu trúc nộp PDF xem tại: **[bao_cao_nhap.md](bao_cao_nhap.md)**.
 
 ---
 
 ## 1. Tính năng chính đã hoàn thiện
 
-### Kết nối & Xác thực
-- Tự động tìm kiếm Server trong mạng LAN bằng **UDP Broadcast** (`DISCOVER` / `HERE`) có cơ chế thử lại (retry) hoặc kết nối thủ công qua IP/Port (hỗ trợ cả mạng LAN nội bộ và Tailscale).
-- Hỗ trợ 3 vai trò người dùng: **GUEST** (chơi nhanh không cần tài khoản), **PLAYER** (đăng ký / đăng nhập tài khoản PostgreSQL với băm mật khẩu `PBKDF2-HMAC-SHA256`), và **ADMIN** (quản trị hệ thống).
-- Cơ chế Heartbeat (`PING` / `PONG` mỗi 10 giây, timeout 30 giây) và thoát phiên an toàn (`LOGOUT`, `QUIT`).
+### Kết nối, Xác thực & Giao diện đa chủ đề
+- Tự động tìm kiếm Server trong mạng LAN bằng **UDP Broadcast** (`DISCOVER` → `HERE`) có cơ chế thử lại (`3` lần retry) hoặc kết nối thủ công qua IP/Port (hỗ trợ cả mạng LAN nội bộ và VPN **Tailscale**).
+- Hỗ trợ 3 vai trò người dùng: **GUEST** (chơi nhanh không cần tài khoản), **PLAYER** (đăng ký / đăng nhập PostgreSQL với băm mật khẩu `PBKDF2-HMAC-SHA256` có muối), và **ADMIN** (quản trị hệ thống).
+- Cơ chế Heartbeat (`PING` / `PONG` mỗi 10 giây, timeout 30 giây), kiểm soát **58 mã lỗi `ErrorCode`** và thoát phiên an toàn (`LOGOUT`, `QUIT`).
+- **Chuyển đổi 4 chủ đề giao diện trực tiếp (Multi-Theme UI)**: `Sáng (Mặc định)`, `Tối (Dark Mode)`, `Xanh Đêm (Ocean)` và `Tím Neon (Violet)` qua menu **Giao diện:** trên thanh tiêu đề, tự động lưu lựa chọn cục bộ vào `data/ui_theme.json`.
 
 ### Sảnh chờ, Phòng đua & Đua gõ tiếng Việt thời gian thực
 - Tạo phòng **PUBLIC** hoặc **PRIVATE** (có mật khẩu), tìm kiếm/làm mới danh sách phòng, thiết lập độ khó văn bản (`EASY` 50–100 ký tự, `MEDIUM` 101–250 ký tự, `HARD` 251–500 ký tự).
-- Điều phối trạng thái sẵn sàng (`READY` / `UNREADY`), đếm ngược `3..2..1..GO!`, tự động hủy hoặc bắt đầu theo timer trên Server.
-- Chuẩn hóa tiếng Việt **Unicode NFC**, bộ máy kiểm tra gõ (`TypingEngine`), giới hạn tần suất gửi tiến độ phía Client (`ProgressLimiter` tối đa 5 `PROGRESS`/giây) và gom broadcast trạng thái đường đua từ Server mỗi **200 ms** (`RACE` snapshot) hiển thị trên `RaceCanvas`.
-- Tính điểm **WPM** và **độ chính xác (%)**, phân hạng tie-break theo thời điểm hoàn thành, ghi nhận **DNF** khi mất kết nối / rời phòng / quá giờ (`180s`), và lưu kết quả bất đồng bộ qua `DbWriter`.
+- Điều phối trạng thái sẵn sàng (`READY` / `UNREADY`), đếm ngược `3..2..1..GO!`, tự động bắt đầu sau 30 giây chờ khi đủ từ 2 người trở lên.
+- Chuẩn hóa tiếng Việt **Unicode NFC** ở cả Client và Server, kết hợp thuật toán **so khớp neo theo ranh giới từ (khoảng trắng) + căn chỉnh ký tự trong từng cặp từ** ([`common/text_utils.py`](common/text_utils.py)) giúp gõ sai/thiếu/dư chữ hay dư nhiều dấu cách liên tiếp không làm trượt dây chuyền các từ phía sau.
+- Giới hạn tần suất gửi tiến độ phía Client (`ProgressLimiter` tối đa 5 `PROGRESS`/giây) và gom broadcast trạng thái đường đua từ Server mỗi **200 ms** (`RACE` snapshot) hiển thị trên `RaceCanvas`.
+- Cho phép nộp bài khi gõ tới và hoàn tất từ cuối cùng (chặn `INVALID_FINISH_LENGTH` khi rỗng, thiếu từ/thiếu quá nhiều, dư từ hoặc vượt giới hạn độ dài an toàn), tính **WPM** theo đồng hồ `time.monotonic_ns()` của Server và tính **Accuracy** theo `max(total_chars, len(typed_nfc))`, ghi nhận **DNF** khi mất kết nối / rời phòng / quá giờ (`180s`) và lưu kết quả bất đồng bộ qua `DbWriter`.
 
-### Luyện tập đơn, Tương tác & Hồ sơ cá nhân
-- **Luyện tập đơn (Solo Practice)**: luyện gõ độc lập theo độ khó, lưu lịch sử luyện tập vào bảng `solo_results` (tách biệt hoàn toàn khỏi bảng xếp hạng đối kháng).
-- **Trực tuyến & Chat**: xem danh sách người chơi đang online (`LIST_ONLINE`, push `ONLINE_UPDATE`), chat trong phòng (`CHAT_ROOM`) và nhắn tin riêng (`CHAT_PRIVATE`).
+### Luyện tập đơn, Chat & Hồ sơ cá nhân
+- **Luyện tập đơn (Solo Practice)**: luyện gõ độc lập theo độ khó, lưu lịch sử luyện tập vào bảng `solo_results` (tách biệt khỏi bảng xếp hạng đối kháng).
+- **Trực tuyến & Chat toàn diện**: xem danh sách người chơi online (`LIST_ONLINE`, push `ONLINE_UPDATE`), **Kênh chat chung (Global Chat)** toàn server (`CHAT_GLOBAL` / `GLOBAL_MESSAGE` mở mặc định), **Chat riêng 1-1** (`CHAT_PRIVATE` / `PRIVATE_MESSAGE`) kèm badge đếm tin chưa đọc, và **Chat trong phòng** (`CHAT_ROOM` / `CHAT_MESSAGE`).
 - **Hồ sơ & Thành tích**: cập nhật tên hiển thị (`UPDATE_PROFILE`), đổi mật khẩu (`CHANGE_PASSWORD`), xem **Bảng xếp hạng tuần** (`GET_LEADERBOARD`), **Kỷ lục cá nhân** (`GET_RECORDS`), **Lịch sử đấu & chi tiết trận** (`GET_HISTORY`, `GET_RACE_DETAIL`), và **Thống kê hiệu suất** (`GET_PERFORMANCE`).
 
 ### Quản trị hệ thống (Admin Portal) & Thực nghiệm mạng
 - **Quản lý văn bản thi đấu**: xem danh sách, tạo mới, cập nhật phiên bản văn bản (bất biến theo `version_no`, kiểm tra toàn vẹn `SHA-256` trên file UTF-8 NFC lưu trong `data/texts/`), bật/tắt trạng thái `ACTIVE` / `INACTIVE`.
 - **Quản lý tài khoản & thống kê**: xem thống kê toàn hệ thống (`GET_STATS`), khóa / mở khóa tài khoản người chơi (`ACTIVE` / `LOCKED`).
-- **Thực nghiệm mạng (`experiments/`)**: đo **TCP RTT & Throughput**, **tỷ lệ thành công UDP Discovery khi mô phỏng mất gói**, và **độ lệch đồng bộ tiến độ (Progress Sync)**.
+- **Thực nghiệm & mô phỏng mạng (`experiments/` & `--loss`)**: đo **TCP RTT & Throughput**, **tỷ lệ thành công UDP Discovery khi mô phỏng mất gói (`--loss`)**, và **độ lệch đồng bộ tiến độ (`PROGRESS -> RACE`)**.
 
 ---
 
@@ -43,7 +45,7 @@ Hệ thống xây dựng theo mô hình **Client–Server** sử dụng **TCP So
 | **My** | `feature_branch_My` | `#5` | Danh sách **Online & Chat thời gian thực** (`LIST_ONLINE`, `ONLINE_UPDATE`, `CHAT_ROOM`, `CHAT_PRIVATE`, `client/features/chat/`); Bộ **Thực nghiệm mạng** (`experiments/`: TCP RTT, UDP Loss, Progress Sync) và báo cáo kết quả |
 | **Trang** | `feature_branch_Trang` | `#6` | **Cổng Quản trị Admin** (quản lý văn bản có versioning + SHA-256, quản lý khóa/mở tài khoản, thống kê hệ thống, `client/features/admin/`); **Thống kê hiệu suất người chơi** (`GET_PERFORMANCE`, `client/features/ranking/performance_view.py`) |
 
-> Xem chi tiết danh sách từng file và trách nhiệm kỹ thuật của mỗi thành viên trong mục **Phân công công việc** ở [kiến trúc hệ thống.md](ki%E1%BA%BFn%20tr%C3%BAc%20h%E1%BB%87%20th%E1%BB%91ng.md).
+> Chi tiết danh sách từng file, trách nhiệm kỹ thuật và các nâng cấp mở rộng sau tích hợp (Multi-Theme UI, so khớp gõ phím neo theo từ, Chat chung `CHAT_GLOBAL`) xem tại **[kiến trúc hệ thống.md](kiến%20trúc%20hệ%20thống.md)** và **[bao_cao_nhap.md](bao_cao_nhap.md)**.
 
 ---
 
@@ -51,10 +53,10 @@ Hệ thống xây dựng theo mô hình **Client–Server** sử dụng **TCP So
 
 - **Ngôn ngữ**: Python `3.12.10` (`.python-version`)
 - **Giao tiếp mạng**: Python `socket` (TCP framing theo dòng UTF-8 & UDP Broadcast)
-- **Đồng thời (Concurrency)**: `threading`, `queue.Queue`, `threading.Lock`, mô hình **Single-Writer Coordinator**
+- **Đồng thời (Concurrency)**: `threading`, `queue.Queue`, mô hình **Single-Writer Coordinator**
 - **Giao diện Desktop**: `Tkinter`, `ttk`, `Canvas`
 - **Cơ sở dữ liệu**: PostgreSQL `18` (Docker Compose) + `psycopg[binary]>=3.2,<4`, `python-dotenv>=1,<2` (kèm bộ SQL tham chiếu cho SQLite)
-- **Kiểm thử & Đo lường**: `unittest` (44 file unit test, 12 file integration test), `pytest`, `experiments/`
+- **Kiểm thử & Đo lường**: `unittest` (45 file unit test, 12 file integration test), `experiments/`
 - **Mạng & Quản lý mã nguồn**: Tailscale / LAN, Git & GitHub
 
 ---
@@ -63,26 +65,25 @@ Hệ thống xây dựng theo mô hình **Client–Server** sử dụng **TCP So
 
 ```text
 ltm15-viettype-race/
-├── README.md                  # Tài liệu hướng dẫn sử dụng & tổng quan dự án
+├── README.md                  # Tài liệu hướng dẫn cài đặt, kết nối LAN/Tailscale, kiểm thử & mô phỏng mạng
 ├── kiến trúc hệ thống.md      # Tài liệu kiến trúc chi tiết, sơ đồ luồng, cây thư mục & phân công
+├── bao_cao_nhap.md            # Bản nháp báo cáo đồ án chuẩn cấu trúc nộp PDF (<= 25 trang)
 ├── compose.yaml               # Docker Compose chạy PostgreSQL 18 (port 127.0.0.1:5433)
 ├── requirements.txt           # Dependencies Python (psycopg[binary], python-dotenv)
 ├── .env.example               # Mẫu biến môi trường cho PostgreSQL
 ├── .python-version            # Phiên bản Python chuẩn (3.12.10)
-├── common/                    # Giao thức VTRP v1.0, commands, enums, error codes, validators, DTOs
+├── common/                    # Giao thức VTRP v1.0 (43 lệnh Client, 23 ServerMessage, 58 ErrorCode), so khớp NFC neo từ
 ├── server/                    # Máy chủ TCP/UDP, Single-Writer Coordinator, Business Services, Persistence & Repositories
-├── client/                    # Ứng dụng Desktop Tkinter, ClientSession, Network Workers, Controllers & Views
+├── client/                    # Ứng dụng Desktop Tkinter (4 theme màu), ClientSession, Workers, Controllers & Views
 ├── database/                  # Schema & query chuẩn cho PostgreSQL và SQLite + script test SQLite
 ├── experiments/               # 3 thực nghiệm mạng (TCP RTT, UDP Loss, Progress Sync) & kết quả JSON/CSV
-├── tests/                     # 44 file unit test + 12 file integration test
-├── data/                      # Dữ liệu cục bộ trên máy chủ (các file văn bản gõ phím .txt không commit)
+├── tests/                     # 45 file unit test (495 ca) + 12 file integration test (92 ca)
+├── data/                      # Dữ liệu cục bộ runtime (văn bản .txt của Admin, ui_theme.json — không commit)
 ├── docker/                    # Cấu hình Docker (postgres, pgadmin)
-├── docs/                      # Bộ tài liệu thiết kế dự án (SRS, Use Cases, Protocol, Kiến trúc, DB, Workflow, UI/UX)
+├── docs/                      # Bộ tài liệu thiết kế dự án (đề bài gốc, SRS, Use Cases, Protocol, Kiến trúc, DB, Workflow, UI/UX)
 ├── assets/                    # Tài nguyên giao diện (branding, icons, vehicles)
 └── tools/                     # Công cụ hỗ trợ cục bộ
 ```
-
-Chi tiết từng thư mục con và file mã nguồn xem tại **[kiến trúc hệ thống.md](ki%E1%BA%BFn%20tr%C3%BAc%20h%E1%BB%87%20th%E1%BB%91ng.md)**.
 
 ---
 
@@ -113,6 +114,8 @@ POSTGRES_PORT=5433
 ```
 
 ### Bước 3: Khởi động PostgreSQL bằng Docker Compose
+
+> Đảm bảo **Docker Desktop** đang chạy trước khi thực hiện lệnh bên dưới.
 
 ```powershell
 docker compose up -d --wait
@@ -157,6 +160,12 @@ Chạy đầy đủ tính năng (TCP port `9012`, UDP Discovery port `8012`, cho
 .\.venv\Scripts\python.exe -m server --port 9012 --udp-port 8012 --enable-guest --postgres-accounts
 ```
 
+*(Mẹo chạy demo nhanh không cần Docker/PostgreSQL — chỉ dùng chế độ Guest trên RAM):*
+
+```powershell
+.\.venv\Scripts\python.exe -m server --port 9012 --udp-port 8012 --enable-guest
+```
+
 Các tham số dòng lệnh của Server (định nghĩa trong [`server/config.py`](server/config.py)):
 
 | Tham số | Mặc định | Ý nghĩa |
@@ -172,27 +181,65 @@ Các tham số dòng lệnh của Server (định nghĩa trong [`server/config.p
 
 ### Chạy Client (Terminal 2, 3, ...)
 
-Mở một hoặc nhiều cửa sổ Client để test đua nhiều người, chat hoặc Admin:
-
 ```powershell
 .\.venv\Scripts\python.exe -m client
 ```
 
-- Khi mở giao diện Kết nối:
-  - Test trên cùng máy: nhập `127.0.0.1` cổng `9012` hoặc bấm **Tìm máy chủ LAN** (UDP port `8012`).
-  - Test nhiều máy qua mạng LAN / Tailscale: đảm bảo tường lửa (Windows Firewall) mở TCP `9012` (và UDP `8012` nếu dùng quét LAN), sau đó nhập IP LAN hoặc IP Tailscale (`100.x.x.x`) của máy chạy Server.
+- Test trên cùng máy hoặc cùng mạng LAN vật lý: nhập `127.0.0.1` cổng `9012` hoặc bấm **Tìm máy chủ LAN** (UDP port `8012`).
+- Test nhiều máy từ xa qua **Tailscale**: xem ngay mục 7 bên dưới.
 
 ---
 
-## 7. Kiểm thử & Thực nghiệm mạng
+## 7. Kiểm tra & kết nối nhiều máy qua Tailscale (LAN ảo)
 
-### Chạy Unit Tests và Integration Tests
+Khi demo hoặc chơi giữa 2–3 máy khác mạng Wi-Fi/nhà riêng, các máy cài **Tailscale** và đăng nhập cùng một Tailnet (hoặc đã share node cho nhau). Do Tailscale là mạng VPN Layer-3 (không truyền gói UDP Broadcast `255.255.255.255` của LAN), Client kết nối tới Server bằng **địa chỉ IP Tailscale (`100.x.x.x`)**.
+
+### Bước 1: Kiểm tra trạng thái Tailscale và lấy IP của máy Server
+
+Chạy trên **máy Server** (và kiểm tra tương tự trên các máy Client):
 
 ```powershell
-# Chạy toàn bộ 44 bộ unit test
+# Kiểm tra danh sách máy đang online trong Tailnet và kết nối (direct / DERP relay)
+tailscale status
+
+# Lấy địa chỉ IPv4 Tailscale (dạng 100.x.x.x) của máy hiện tại
+tailscale ip -4
+```
+
+### Bước 2: Mở tường lửa Windows Firewall trên máy Server *(nếu Client kết nối bị Timeout/Refused)*
+
+Chạy PowerShell bằng quyền **Administrator** trên máy Server:
+
+```powershell
+New-NetFirewallRule -DisplayName "VietTypeRace TCP 9012" -Direction Inbound -Protocol TCP -LocalPort 9012 -Action Allow
+New-NetFirewallRule -DisplayName "VietTypeRace UDP 8012" -Direction Inbound -Protocol UDP -LocalPort 8012 -Action Allow
+```
+
+### Bước 3: Kiểm tra thông mạng & cổng TCP từ máy Client sang Server
+
+Trên **máy Client**, thay `<TAILSCALE_IP_SERVER>` bằng IP `100.x.x.x` lấy ở Bước 1:
+
+```powershell
+# 1. Đo ping đường truyền Tailscale (kiểm tra direct hay qua relay và độ trễ RTT)
+tailscale ping <TAILSCALE_IP_SERVER>
+
+# 2. Kiểm tra cổng TCP 9012 của Server đã thông chưa (TcpTestSucceeded : True là đạt)
+Test-NetConnection -ComputerName <TAILSCALE_IP_SERVER> -Port 9012
+```
+
+Sau khi `TcpTestSucceeded : True`, mở Client (`.\.venv\Scripts\python.exe -m client`), nhập `<TAILSCALE_IP_SERVER>` và cổng `9012` rồi bấm **Kết nối**.
+
+---
+
+## 8. Kiểm thử & Mô phỏng mạng (`tests/` & `experiments/`)
+
+### Chạy Bộ Kiểm thử Tự động (Unit & Integration Tests)
+
+```powershell
+# Chạy toàn bộ 45 bộ unit test (495 ca)
 .\.venv\Scripts\python.exe -m unittest discover -s tests/unit
 
-# Chạy toàn bộ 12 bộ integration test
+# Chạy toàn bộ 12 bộ integration test (92 ca; 12 ca Postgres tự skip nếu chưa đặt LTM15_TEST_POSTGRES_DSN)
 .\.venv\Scripts\python.exe -m unittest discover -s tests/integration
 
 # Chạy toàn bộ suite
@@ -202,30 +249,45 @@ Mở một hoặc nhiều cửa sổ Client để test đua nhiều người, ch
 .\.venv\Scripts\python.exe database/test_sqlite.py
 ```
 
-### Chạy Thực nghiệm Mạng
+### Lệnh Mô phỏng Mạng & Thực nghiệm Đo lường
 
-```powershell
-.\.venv\Scripts\python.exe -m experiments.run_all
-```
+1. **Mô phỏng mất gói UDP trực tiếp trên Server thật (tham số `--loss`)**
 
-Kết quả đo đạc tự động được xuất ra [`experiments/results/latest_summary.json`](experiments/results/latest_summary.json) và [`experiments/results/tcp_rtt_summary.csv`](experiments/results/tcp_rtt_summary.csv).
+   Khởi chạy Server với xác suất rơi gói UDP `HERE` giả lập (ví dụ `25%` = `0.25` hoặc `50%` = `0.5`) để kiểm chứng cơ chế thử lại `DISCOVER → HERE` của Client:
+
+   ```powershell
+   # Giả lập mất 25% gói UDP discovery trên Server
+   .\.venv\Scripts\python.exe -m server --port 9012 --udp-port 8012 --enable-guest --loss 0.25
+   ```
+
+2. **Chạy trọn bộ 3 thực nghiệm mô phỏng mạng tự động (`experiments/run_all.py`)**
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m experiments.run_all
+   ```
+
+   Xuất kết quả tự động ra [`experiments/results/latest_summary.json`](experiments/results/latest_summary.json) và [`experiments/results/tcp_rtt_summary.csv`](experiments/results/tcp_rtt_summary.csv).
+
+3. **Chạy lẻ từng bài mô phỏng với thông số tùy chỉnh (ví dụ `--loss 0.2`, 8 client TCP hoặc chu kỳ sync `200 ms`)**
+
+   ```powershell
+   # Mô phỏng mất 20% gói UDP Discovery qua 10 lần thử
+   .\.venv\Scripts\python.exe -c "import json; from experiments.udp_loss_experiment import run_udp_loss_experiment; print(json.dumps(run_udp_loss_experiment(loss_rate=0.2, trials=10).to_dict(), indent=2))"
+
+   # Đo TCP RTT & Throughput với 8 client đồng thời (20 request/client)
+   .\.venv\Scripts\python.exe -c "import json; from experiments.tcp_rtt_benchmark import run_tcp_rtt_benchmark; print(json.dumps(run_tcp_rtt_benchmark(clients=8, requests_per_client=20).to_dict(), indent=2))"
+
+   # Đo đồng bộ tiến độ PROGRESS -> RACE ở chu kỳ 100 ms và 200 ms
+   .\.venv\Scripts\python.exe -c "import json; from experiments.progress_sync_benchmark import run_progress_sync_benchmark; print(json.dumps(run_progress_sync_benchmark(interval_ms=200).to_dict(), indent=2))"
+   ```
 
 ---
 
-## 8. Quy trình Git Workflow & Quy định dự án
+## 9. Quy trình Git Workflow & Trạng thái dự án
 
-- `main`: Nhánh ổn định (production/demo).
-- `develop`: Nhánh tích hợp chính.
-- `feature_branch_<Ten>`: Nhánh phát triển riêng của từng thành viên, kiểm thử xong tạo Pull Request vào `develop`.
-- **Quy định**:
-  - Tuyệt đối không commit `.env`, `.venv/`, `.vscode/`, `__pycache__/` hoặc `data/texts/*.txt`.
-  - Không tự ý phá vỡ hợp đồng giao thức VTRP v1.0 trong `common/`.
-  - Mọi thay đổi đều phải qua kiểm thử (`tests/unit`, `tests/integration`) trước khi merge.
-
----
-
-## 9. Trạng thái dự án
-
-- Đã hoàn thiện đầy đủ toàn bộ các nhánh chức năng (`Nguyen`, `Hang`, `Huyen`, `My`, `Trang`) và tích hợp hoàn chỉnh vào `develop` và `main`.
-- Đã hoàn thiện schema & repository PostgreSQL 18 chạy qua Docker Compose.
-- Đã kiểm thử tự động thành công toàn bộ 484 unit test cùng các bộ integration test và bộ thực nghiệm mạng.
+- `main`: Nhánh gốc ổn định sau khi hợp nhất đầy đủ 6 PR từ `develop`.
+- `develop`: Nhánh tích hợp chính của 5 nhánh thành viên (`feature_branch_Nguyen`, `Hang`, `Huyen`, `My`, `Trang`).
+- Các nhánh tính năng bổ sung mới:
+  - `feat/word-aligned-typing`: Nâng cấp so khớp gõ phím tiếng Việt neo theo từ & công thức Accuracy công bằng.
+  - `feat/global-chat`: Bổ sung Kênh chat chung (`CHAT_GLOBAL` / `GLOBAL_MESSAGE`) kèm thông báo tin chưa đọc *(bao gồm các nâng cấp UI đa chủ đề và word-aligned typing)*.
+- **Quy định**: Không commit `.env`, `.venv/`, `.vscode/`, `__pycache__/`, `data/texts/*.txt`, `data/ui_theme.json`; mọi thay đổi giao thức/lõi phải vượt qua toàn bộ bộ test trước khi merge.
