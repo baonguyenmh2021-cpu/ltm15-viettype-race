@@ -78,25 +78,27 @@ Tài liệu này mô tả chi tiết **kiến trúc kỹ thuật tổng thể**,
 
 ### 2.2. Danh mục lệnh & sự kiện (`common/commands.py`)
 
-| Nhóm | Client -> Server (`ClientCommand` — 42 lệnh) | Server -> Client (`ServerMessage` — 22 thông điệp) |
+| Nhóm | Client -> Server (`ClientCommand` — 43 lệnh) | Server -> Client (`ServerMessage` — 23 thông điệp) |
 |---|---|---|
 | **Phản hồi cơ bản** | *(Mọi request trừ `PROGRESS`, `PONG` đều yêu cầu `req_id`)* | `OK`, `ERR` |
 | **Kết nối & Xác thực** | `HELLO`, `REGISTER`, `LOGIN`, `GUEST`, `LOGOUT`, `QUIT`, `PONG` | `PING`, `SESSION_ENDED`, `SERVER_SHUTDOWN` |
 | **Hồ sơ & Sảnh chờ** | `GET_PROFILE`, `UPDATE_PROFILE`, `CHANGE_PASSWORD`, `LIST_ONLINE`, `LIST_ROOMS` | `ONLINE_UPDATE`, `ROOM_LIST_CHANGED` |
 | **Quản lý phòng** | `CREATE`, `JOIN`, `LEAVE`, `GET_ROOM`, `SET_DIFFICULTY`, `READY`, `UNREADY`, `REPLAY` | `ROOM_UPDATE`, `MEMBER_EVENT` |
 | **Đua nhiều người** | `PROGRESS` *(one-way)*, `FINISH`, `GET_RESULT` | `TEXT`, `COUNTDOWN`, `GO`, `RACE`, `RESULT`, `RACE_CANCELLED`, `SAVE_STATUS` |
-| **Giao tiếp** | `CHAT_ROOM`, `CHAT_PRIVATE` | `CHAT_MESSAGE`, `PRIVATE_MESSAGE` |
+| **Giao tiếp** | `CHAT_ROOM`, `CHAT_PRIVATE`, `CHAT_GLOBAL` | `CHAT_MESSAGE`, `PRIVATE_MESSAGE`, `GLOBAL_MESSAGE` |
 | **Lịch sử & Xếp hạng** | `GET_HISTORY`, `GET_RACE_DETAIL`, `GET_RECORDS`, `GET_LEADERBOARD`, `GET_PERFORMANCE` | *(Trả về trong payload của `OK`)* |
 | **Quản trị Admin** | `LIST_TEXTS`, `GET_TEXT`, `ADD_TEXT`, `UPDATE_TEXT`, `SET_TEXT_STATUS`, `GET_STATS`, `LIST_ACCOUNTS`, `SET_ACCOUNT_STATUS` | *(Trả về trong payload của `OK`)* |
 | **Luyện tập đơn** | `PRACTICE_START`, `PRACTICE_FINISH`, `PRACTICE_CANCEL`, `GET_PRACTICE_HISTORY` | `PRACTICE_TEXT`, `PRACTICE_COUNTDOWN`, `PRACTICE_GO`, `PRACTICE_TIMEOUT` |
 
-### 2.3. Hệ thống mã lỗi chuẩn (`common/error_codes.py`)
+### 2.3. Hệ thống 58 mã lỗi chuẩn (`common/error_codes.py`)
 - `001–010`: Lỗi giao thức & mạng (`INVALID_MESSAGE`, `UNKNOWN_COMMAND`, `INVALID_STATE`, `INVALID_ARGUMENT`, `MESSAGE_TOO_LARGE`, `INVALID_UTF8`, `VERSION_MISMATCH`, `SERVER_FULL`, `INTERNAL_ERROR`, `FEATURE_DISABLED`).
 - `101–108`: Lỗi xác thực & phiên (`UNAUTHENTICATED`, `FORBIDDEN`, `INVALID_CREDENTIALS`, `USERNAME_EXISTS`, `NICKNAME_EXISTS`, `ALREADY_LOGGED_IN`, `ACCOUNT_LOCKED`, `INVALID_PASSWORD`).
 - `201–210`: Lỗi phòng đua (`ROOM_NOT_FOUND`, `ROOM_FULL`, `WRONG_ROOM_PASSWORD`, `ALREADY_IN_ROOM`, `NOT_IN_ROOM`, `NOT_ROOM_HOST`, `INVALID_CAPACITY`, `INVALID_DIFFICULTY`, `INSUFFICIENT_PLAYERS`, `NO_AVAILABLE_TEXT`).
 - `301–309`: Lỗi trận đua & tính điểm (`RACE_NOT_FOUND`, `INVALID_RACE_ID`, `ALREADY_FINISHED`, `RACE_TIMEOUT`, `INVALID_PROGRESS`, `INVALID_FINISH_LENGTH`, `INVALID_DURATION`, `PARTICIPANT_DNF`, `RESULT_NOT_READY`).
 - `401–404`: Lỗi Chat (`EMPTY_MESSAGE`, `CHAT_TOO_LONG`, `RECIPIENT_OFFLINE`, `CHAT_DISABLED`).
-- `501–505`: Lỗi Database & Quản trị tài nguyên (lưu trữ, không tìm thấy văn bản/tài khoản, xung đột phiên bản/trạng thái).
+- `501–505`: Lỗi Database & Xếp hạng (`DATABASE_UNAVAILABLE`, `PERSISTENCE_FAILED`, `RESULT_NOT_FOUND`, `INVALID_DATE_RANGE`, `INVALID_PAGINATION`).
+- `601–607`: Lỗi Quản trị Admin (`TEXT_NOT_FOUND`, `INVALID_TEXT_CONTENT`, `INVALID_TEXT_LENGTH`, `TEXT_VERSION_CONFLICT`, `FILE_STORAGE_ERROR`, `CHECKSUM_MISMATCH`, `ACCOUNT_NOT_FOUND`).
+- `701–705`: Lỗi Luyện tập đơn (`PRACTICE_ALREADY_ACTIVE`, `PRACTICE_NOT_FOUND`, `INVALID_PRACTICE_ID`, `PRACTICE_TIMEOUT`, `PRACTICE_ALREADY_FINISHED`).
 
 ### 2.4. Giới hạn nghiệp vụ & đồng bộ (`common/constants.py`)
 - Số người trong phòng: `MIN_ROOM_PLAYERS = 2`, `MAX_ROOM_PLAYERS = 8`.
@@ -125,7 +127,7 @@ Tài liệu này mô tả chi tiết **kiến trúc kỹ thuật tổng thể**,
 2. `ApplicationCoordinator` lấy từng `ApplicationEvent` ra xử lý nối tiếp (không khóa chồng chéo).
 3. `AuthorizationService` kiểm tra trạng thái kết nối (`CONNECTED` / `AUTHENTICATED`), trạng thái hoạt động (`LOBBY` / `IN_ROOM` / `IN_PRACTICE` / `ADMIN_DASHBOARD`) và vai trò (`GUEST` / `PLAYER` / `ADMIN`).
 4. `CommandDispatcher` gọi handler tương ứng trong `ServerRuntime`:
-   - Nếu là thao tác nhanh trên RAM (tạo phòng, `READY`, `PROGRESS`, `CHAT_ROOM`, ...): cập nhật trực tiếp business service và phát broadcast qua `EventPublisher`.
+   - Nếu là thao tác nhanh trên RAM (tạo phòng, `READY`, `PROGRESS`, `CHAT_ROOM`, `CHAT_PRIVATE`, `CHAT_GLOBAL`, ...): cập nhật trực tiếp business service và phát broadcast (`Audience.ROOM`, `Audience.UNICAST`, `Audience.PARTICIPANTS`) qua `EventPublisher`.
    - Nếu cần truy vấn/ghi PostgreSQL hoặc băm `PBKDF2` (`REGISTER`, `LOGIN`, `UPDATE_PROFILE`, `GET_LEADERBOARD`, `ADD_TEXT`, ...): đẩy sang `BackgroundWorkerPool`; khi worker xong, callback đưa sự kiện hoàn tất trở lại `EventAdmission` để `ApplicationCoordinator` cập nhật session và gửi `OK`/`ERR` cho Client.
 5. Khi trận đua hoặc bài luyện tập kết thúc: `RaceEngine` / `PracticeEngine` chốt kết quả và gửi `RacePersistenceJob` / `PracticePersistenceJob` sang `DbWriter` để lưu giao dịch nguyên tử (all-or-nothing) vào PostgreSQL, sau đó broadcast `SAVE_STATUS` (`SAVING` -> `SAVED` / `FAILED`).
 
@@ -144,17 +146,17 @@ Client chạy giao diện `Tkinter` trên **Main UI Thread** và tách toàn b�
 - `ClientSession`: Lớp mặt tiền (facade) tích hợp handshake `HELLO`, gửi lệnh, tương quan response, và đẩy server event vào hàng đợi để UI thread poll an toàn.
 
 ### 4.2. Các màn hình & Feature Controllers (`client/features/` & `client/ui/`)
-- **Connection (`client/features/connection/`)**: Tìm Server LAN qua UDP hoặc nhập IP/Port thủ công.
+- **Connection (`client/features/connection/`)**: Tìm Server LAN qua UDP hoặc nhập IP/Port thủ công (hỗ trợ Tailscale IP `100.x.x.x`), tích hợp dropdown chọn 4 chủ đề giao diện trên Header.
 - **Auth (`client/features/auth/`)**: Đăng nhập tài khoản, Đăng ký tài khoản mới, hoặc Vào nhanh chế độ Khách (`GUEST`).
-- **Navigation (`client/ui/sidebar.py`, `client/ui/theme.py`)**: Thanh điều hướng `SidebarNav` bên trái, tự động ẩn/hiện mục theo vai trò (`PLAYER` vs `GUEST`), quản lý màu sắc và font đồng nhất.
+- **Navigation (`client/ui/sidebar.py`, `client/ui/theme.py`)**: Thanh điều hướng `SidebarNav` bên trái tự động ẩn/hiện mục theo vai trò (`PLAYER` vs `GUEST`); engine `theme.py` dùng `WeakKeyDictionary` hỗ trợ chuyển đổi trực tiếp **4 chủ đề màu** (`Sáng`, `Tối`, `Xanh Đêm`, `Tím Neon`), lưu cấu hình tại `data/ui_theme.json` và dọn tham chiếu qua `release_widget_refs()` khi hủy view.
 - **Lobby (`client/features/lobby/`)**: Xem danh sách phòng, lọc/làm mới, tạo phòng mới (`PUBLIC`/`PRIVATE`), vào phòng bằng ID hoặc mật khẩu.
 - **Room (`client/features/room/`)**: Danh sách thành viên, đổi độ khó (dành cho chủ phòng), nút Sẵn sàng / Hủy sẵn sàng, khung chat trong phòng.
 - **Race (`client/features/race/`)**:
-  - `typing_engine.py`: So sánh chuỗi đã chuẩn hóa **Unicode NFC**, tính ký tự đúng, lỗi sai, tốc độ gõ theo thời gian thực.
-  - `race_canvas.py`: Vẽ đường đua trực quan cập nhật tiến độ các xe/người chơi theo gói `RACE` từ Server.
-  - `view.py` & `result_view.py`: Đồng hồ đếm ngược, vùng gõ văn bản highlight ký tự đúng/sai, bảng kết quả chung cuộc và nút `Chơi lại` (`REPLAY`).
-- **Practice (`client/features/practice/`)**: Màn hình luyện tập đơn theo độ khó và lịch sử luyện tập cá nhân.
-- **Chat & Online (`client/features/chat/`)**: Danh sách người chơi trực tuyến và cửa sổ chat riêng (`CHAT_PRIVATE`).
+  - `typing_engine.py`: Kết hợp chuẩn hóa **Unicode NFC** với **thuật toán so khớp neo theo ranh giới từ (`common/text_utils.py`)** chống lệch dây chuyền khi gõ sai/thiếu/dư chữ hoặc dư dấu cách liên tiếp; cho phép hoàn thành khi gõ tới & xong từ cuối cùng, tính Accuracy theo `max(total_chars, len(typed_nfc))` và WPM tạm thời.
+  - `race_canvas.py`: Vẽ đường đua trực quan cập nhật tiến độ các xe/người chơi theo gói `RACE` từ Server (tự đổi màu theo theme hiện hành).
+  - `view.py` & `result_view.py`: Đồng hồ đếm ngược, vùng gõ văn bản highlight 3 tag (`correct`, `wrong`, `pending`), bảng kết quả chung cuộc sau trận và nút `Chơi lại` (`REPLAY`).
+- **Practice (`client/features/practice/`)**: Màn hình luyện tập đơn theo độ khó (dùng chung `TypingEngine` neo theo từ) và lịch sử luyện tập cá nhân.
+- **Chat & Online (`client/features/chat/`)**: Danh sách người chơi trực tuyến, **Kênh chat chung (`CHAT_GLOBAL` / `GLOBAL_MESSAGE`)** ghim sẵn mặc định cùng **Chat riêng 1-1 (`CHAT_PRIVATE`)** và bộ đếm tin chưa đọc (`(X mới)`).
 - **Profile & Ranking (`client/features/profile/`, `client/features/ranking/`)**: Hồ sơ & đổi mật khẩu; Bảng xếp hạng tuần (`leaderboard_view.py`), Lịch sử thi đấu (`history_view.py`), Kỷ lục cá nhân (`records_view.py`), Thống kê hiệu suất (`performance_view.py`).
 - **Admin Portal (`client/features/admin/`)**: 3 tab quản trị dành riêng cho `ADMIN`:
   1. *Văn bản thi đấu*: thêm mới, tạo phiên bản mới, bật/tắt `ACTIVE`/`INACTIVE`.
@@ -180,7 +182,7 @@ Cơ sở dữ liệu sử dụng **PostgreSQL 18** (chạy trong Docker containe
 | `solo_results` *(P2)* | `practice_id` (`UUID`) | Lưu lịch sử luyện tập đơn (`correct_chars`, `duration_ns`, `started_at`, `finished_at`), tách biệt hoàn toàn khỏi `races`/`race_results`. |
 
 ### 5.2. Nguyên lý lưu trữ & xếp hạng chính xác
-- **Xếp hạng không dùng số thực làm tròn**: Các truy vấn `03_weekly_leaderboard_postgresql.sql` và `04_personal_record_postgresql.sql` so sánh năng lực WPM bằng **phép nhân chéo số nguyên 64-bit (`BIGINT`)** (`a.correct_chars * b.duration_ns > b.correct_chars * a.duration_ns`), tie-break theo thời điểm hoàn thành sớm hơn rồi `result_id`.
+- **Xếp hạng không dùng số thực làm tròn**: Các truy vấn `03_weekly_leaderboard_postgresql.sql` và `04_personal_record_postgresql.sql` so sánh năng lực WPM bằng **phép nhân chéo số nguyên 64-bit (`BIGINT`)** (`a.correct_chars * b.duration_ns > b.correct_chars * a.duration_ns`), tie-break theo thời điểm hoàn thành sớm hơn rồi `result_id`. *(Lưu ý: `ScoringEngine.calculate()` ở tầng Python tính Accuracy theo `max(total_chars, len(typed_nfc))` để trừ điểm công bằng khi gõ thừa ký tự/dấu cách, còn cột lưu DB vẫn giữ nguyên `correct_chars`, `total_chars`, `duration_ns`.)*
 - **Quản lý file văn bản an toàn**: Nội dung thực tế của mỗi phiên bản văn bản được lưu dạng `.txt` (UTF-8 NFC) trong `data/texts/`, ghi qua file tạm rồi atomic rename trước khi commit DB, và luôn đối chiếu `SHA-256` khi đọc nạp vào phòng đua.
 
 ---
@@ -190,22 +192,23 @@ Cơ sở dữ liệu sử dụng **PostgreSQL 18** (chạy trong Docker containe
 ```text
 ltm15-viettype-race/
 ├── .env.example                                  # Mẫu cấu hình biến môi trường DB
-├── .gitignore                                    # Loại trừ .env, .venv, .vscode, __pycache__, data/texts/*.txt
+├── .gitignore                                    # Loại trừ .env, .venv, .vscode, __pycache__, data/texts/*.txt, data/ui_theme.json
 ├── .python-version                               # Chuẩn phiên bản Python 3.12.10
+├── bao_cao_nhap.md                               # Bản nháp báo cáo đồ án chuẩn cấu trúc nộp PDF (<= 25 trang)
 ├── compose.yaml                                  # Cấu hình Docker Compose chạy PostgreSQL 18
 ├── requirements.txt                              # Danh sách package Python bên thứ 3
-├── README.md                                     # Tài liệu giới thiệu, cài đặt, chạy và kiểm thử
+├── README.md                                     # Tài liệu giới thiệu, cài đặt, Tailscale, mô phỏng mạng và kiểm thử
 ├── kiến trúc hệ thống.md                         # Tài liệu kiến trúc chi tiết, cây thư mục & phân công
 │
 ├── common/                                       # Thành phần dùng chung giữa Server và Client
 │   ├── __init__.py
-│   ├── commands.py                               # Enum ClientCommand (42), ServerMessage (22), DiscoveryMessage (2)
+│   ├── commands.py                               # Enum ClientCommand (43), ServerMessage (23), DiscoveryMessage (2)
 │   ├── constants.py                              # Hằng số giao thức, port, timeout, rate limit, scoring, difficulty
 │   ├── enums.py                                  # Enum trạng thái: Role, RoomType, Difficulty, ConnectionState, ActivityState, RaceState...
-│   ├── error_codes.py                            # Bảng mã lỗi chuẩn ErrorCode (001..505) và DraftErrorCode
+│   ├── error_codes.py                            # Bảng 58 mã lỗi chuẩn ErrorCode (001..705) và DraftErrorCode
 │   ├── models.py                                 # DTO dữ liệu dùng chung (RoomMember, RaceSnapshot, v.v.)
 │   ├── protocol.py                               # Encoder/Decoder bản tin VTRP, kiểm tra strict JSON và wire format
-│   ├── text_utils.py                             # Chuẩn hóa tiếng Việt Unicode NFC và tiện ích đo độ dài văn bản
+│   ├── text_utils.py                             # Chuẩn hóa NFC, so khớp neo theo từ + căn chỉnh ký tự và điều kiện nộp bài
 │   └── validators.py                             # Kiểm tra hợp lệ payload theo từng lệnh ClientCommand
 │
 ├── server/                                       # Mã nguồn phía Máy chủ
@@ -284,8 +287,8 @@ ltm15-viettype-race/
 │   ├── ui/                                       # Thành phần giao diện dùng chung
 │   │   ├── __init__.py
 │   │   ├── components/__init__.py
-│   │   ├── sidebar.py                            # `SidebarNav`: thanh điều hướng cho PLAYER và GUEST
-│   │   └── theme.py                              # Bảng màu, font và style nhất quán toàn ứng dụng
+│   │   ├── sidebar.py                            # `SidebarNav`: thanh điều hướng cho PLAYER và GUEST (hỗ trợ multi-theme)
+│   │   └── theme.py                              # Live theme engine 4 chủ đề (light/dark/ocean/sunset), WeakKeyDictionary & persistence
 │   ├── state/__init__.py
 │   └── features/                                 # Kiến trúc MVC/MVP tách theo từng tính năng UI
 │       ├── __init__.py
@@ -314,7 +317,7 @@ ltm15-viettype-race/
 │       │   ├── __init__.py
 │       │   ├── controller.py
 │       │   └── view.py
-│       ├── chat/                                 # Danh sách người chơi trực tuyến & Chat riêng
+│       ├── chat/                                 # Danh sách người chơi trực tuyến, Chat chung & Chat riêng
 │       │   ├── __init__.py
 │       │   ├── controller.py
 │       │   └── online_view.py
@@ -364,10 +367,10 @@ ltm15-viettype-race/
 │   ├── __init__.py
 │   ├── fixtures/.gitkeep
 │   ├── helpers/__init__.py
-│   ├── unit/                                     # 44 file unit test cho common, network, application, business, client, experiments
-│   └── integration/                              # 12 file integration test nối socket TCP/UDP thật & full luồng nghiệp vụ
+│   ├── unit/                                     # 45 file unit test (495 ca) cho common, network, application, business, client, UI/theme, experiments
+│   └── integration/                              # 12 file integration test (92 ca) nối socket TCP/UDP thật & full luồng nghiệp vụ
 │
-├── data/                                         # Dữ liệu runtime cục bộ (data/texts/*.txt được tạo khi Admin thêm bài)
+├── data/                                         # Dữ liệu runtime cục bộ (data/texts/*.txt, data/ui_theme.json — không commit)
 ├── docker/                                       # Thư mục cấu hình container (postgres, pgadmin)
 ├── docs/                                         # Tài liệu thiết kế & đặc tả dự án theo giai đoạn
 │   ├── 00_DOC_TRUOC.txt                          # Hướng dẫn tổng quan bộ tài liệu thiết kế
@@ -432,6 +435,11 @@ Dự án gồm **5 thành viên**, mỗi thành viên làm việc trên nhánh `
   - **Admin & Performance trên Server**: Tích hợp `LIST_TEXTS`, `GET_TEXT`, `ADD_TEXT`, `UPDATE_TEXT`, `SET_TEXT_STATUS`, `GET_STATS`, `LIST_ACCOUNTS`, `SET_ACCOUNT_STATUS`, `GET_PERFORMANCE` trong `server/runtime.py`, `session_registry.py`, `race_engine.py`, `practice_engine.py`, `account_repository.py`, `race_repository.py` (lưu file văn bản atomic, đối chiếu `SHA-256`, quản lý version, chặn tài khoản `LOCKED`).
   - **Giao diện Client**: `client/features/admin/` (`controller.py`, `view.py` với 3 tab Văn bản thi đấu / Tài khoản / Thống kê hệ thống), `client/features/ranking/performance_view.py` (tab *Hiệu suất* trên Sidebar), phân nhánh giao diện đăng nhập Admin trong `client/features/connection/view.py` và `client/features/auth/view.py`.
   - **Kiểm thử**: `tests/unit/test_admin_and_performance.py`, `tests/integration/test_admin_and_performance_flow.py`.
+
+### 7.6. Các nâng cấp chung sau tích hợp (`main` → `feat/word-aligned-typing` → `feat/global-chat`)
+- **Giao diện đa chủ đề (4 theme màu live)** (`main`, commit `d1dc947`): Thiết kế live theme engine trong `client/ui/theme.py` + kết nối toàn bộ 16 file giao diện, lưu cấu hình `data/ui_theme.json`, bổ sung `tests/unit/test_ui_theme.py`.
+- **So khớp gõ phím neo theo ranh giới từ & công thức Accuracy công bằng** (`feat/word-aligned-typing`, commit `1ea484a`): Nâng cấp `common/text_utils.py`, `typing_engine.py`, `scoring_engine.py`, `race/view.py`, `practice/view.py`, `tests/unit/test_scoring_and_progress.py`, `test_race_view.py`, `test_practice_engine.py` và `tests/integration/test_race_lifecycle.py`.
+- **Kênh chat chung (`CHAT_GLOBAL` / `GLOBAL_MESSAGE`) & Tài liệu đồ án** (`feat/global-chat`, commit `8ab58d3`, `8bacc9d`): Bổ sung lệnh giao thức VTRP, broadcast `Audience.PARTICIPANTS`, UI `OnlineChatView` ghim sẵn kênh chung + badge tin chưa đọc, cập nhật `README.md` (Tailscale, `--loss` & mô phỏng mạng) và soạn `bao_cao_nhap.md`.
 
 ---
 
