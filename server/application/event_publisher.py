@@ -42,7 +42,7 @@ _GROUPS = {
                     ServerMessage.CHAT_MESSAGE),
     Audience.RACE: (ServerMessage.TEXT, ServerMessage.COUNTDOWN, ServerMessage.GO,
                     ServerMessage.RACE, ServerMessage.RESULT, ServerMessage.RACE_CANCELLED),
-    Audience.PARTICIPANTS: (ServerMessage.ONLINE_UPDATE,),
+    Audience.PARTICIPANTS: (ServerMessage.ONLINE_UPDATE, ServerMessage.GLOBAL_MESSAGE),
     Audience.LOBBY: (ServerMessage.ROOM_LIST_CHANGED,),
     Audience.ALL_CONNECTIONS: (ServerMessage.SERVER_SHUTDOWN,),
 }
@@ -291,7 +291,7 @@ class EventPublisher:
 
     def publish_global(self, message: ServerMessage,
                        payload: dict[str, object]) -> PublishReport:
-        """Only ONLINE_UPDATE, ROOM_LIST_CHANGED, and SERVER_SHUTDOWN."""
+        """Broadcast ONLINE_UPDATE, GLOBAL_MESSAGE, ROOM_LIST_CHANGED, or SERVER_SHUTDOWN."""
         self._assert_owner()
         if type(message) is not ServerMessage:
             raise ValueError("Expected ServerMessage.")

@@ -76,11 +76,11 @@ class TestEventPublisher(unittest.TestCase):
             Audience.UNICAST: "PING SESSION_ENDED PRIVATE_MESSAGE SAVE_STATUS PRACTICE_TEXT PRACTICE_COUNTDOWN PRACTICE_GO PRACTICE_TIMEOUT",
             Audience.ROOM: "ROOM_UPDATE MEMBER_EVENT CHAT_MESSAGE",
             Audience.RACE: "TEXT COUNTDOWN GO RACE RESULT RACE_CANCELLED",
-            Audience.PARTICIPANTS: "ONLINE_UPDATE",
+            Audience.PARTICIPANTS: "ONLINE_UPDATE GLOBAL_MESSAGE",
             Audience.LOBBY: "ROOM_LIST_CHANGED",
             Audience.ALL_CONNECTIONS: "SERVER_SHUTDOWN",
         }
-        self.assertEqual(len(EVENT_SCOPES), 20)
+        self.assertEqual(len(EVENT_SCOPES), 21)
         self.assertEqual(dict(EVENT_SCOPES), {ServerMessage(m): a for a, names in expected.items() for m in names.split()})
         with self.assertRaises(TypeError):
             EVENT_SCOPES[ServerMessage.PING] = Audience.ROOM
@@ -202,12 +202,18 @@ class TestEventPublisher(unittest.TestCase):
         self.resolve.side_effect = lambda audience, resource, msg: ((self.a.connection_id, self.b.connection_id)
                  if audience is Audience.PARTICIPANTS else (self.b.connection_id,))
         self.publisher.publish_global(ServerMessage.ONLINE_UPDATE, {"users": []})
+        self.publisher.publish_global(ServerMessage.GLOBAL_MESSAGE, {"content": "Xin chào"})
         self.publisher.publish_global(ServerMessage.ROOM_LIST_CHANGED, {"reason": "CREATED"})
         self.assertIs(self.pop(self.a).command, ServerMessage.ONLINE_UPDATE)
         self.assertIs(self.pop(self.b).command, ServerMessage.ONLINE_UPDATE)
+        self.assertIs(self.pop(self.a).command, ServerMessage.GLOBAL_MESSAGE)
+        self.assertIs(self.pop(self.b).command, ServerMessage.GLOBAL_MESSAGE)
         self.assertIs(self.pop(self.b).command, ServerMessage.ROOM_LIST_CHANGED)
         self.assert_empty(self.a, self.c)
-        self.assertEqual([call.args[0] for call in self.resolve.call_args_list], [Audience.PARTICIPANTS, Audience.LOBBY])
+        self.assertEqual(
+            [call.args[0] for call in self.resolve.call_args_list],
+            [Audience.PARTICIPANTS, Audience.PARTICIPANTS, Audience.LOBBY],
+        )
 
     def test_16_shutdown_all_connections(self):
         report = self.publisher.publish_global(ServerMessage.SERVER_SHUTDOWN, {"reason": "OPERATOR"})

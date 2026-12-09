@@ -112,7 +112,16 @@ class TestChatAndOnlineFlow(unittest.TestCase):
         self.assertEqual(priv_ev.payload["sender_id"], id1.session_id)
         self.assertEqual(priv_ev.payload["content"], "Nhắn riêng nè")
 
-        # 5. Once guest logs out, private chat rejects with RECIPIENT_OFFLINE.
+        # 5. Global chat broadcasts to all active participants (including guest & lobby).
+        lobby2.leave_room(room.room_id)
+        sent_global = chat1.send_global_chat("Mọi người ơi vào đua nè!")
+        self.assertEqual(sent_global.content, "Mọi người ơi vào đua nè!")
+        glob_ev2 = _wait_chat_event(chat2, ServerMessage.GLOBAL_MESSAGE)
+        self.assertEqual(glob_ev2.payload["sender_id"], id1.session_id)
+        self.assertEqual(glob_ev2.payload["sender_name"], "Trà My")
+        self.assertEqual(glob_ev2.payload["content"], "Mọi người ơi vào đua nè!")
+
+        # 6. Once guest logs out, private chat rejects with RECIPIENT_OFFLINE.
         AuthController(s2).logout()
         _wait_chat_event(chat1, ServerMessage.ONLINE_UPDATE)
         with self.assertRaises(ChatError) as offline_err:

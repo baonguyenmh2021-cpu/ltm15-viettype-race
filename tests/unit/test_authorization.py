@@ -74,6 +74,7 @@ def body_for(command, **overrides):
         C.GET_RESULT: {"race_id": "race-1"},
         C.CHAT_ROOM: {"room_id": "room-1", "content": "Xin chao"},
         C.CHAT_PRIVATE: {"recipient_id": "s2", "content": "Xin chao"},
+        C.CHAT_GLOBAL: {"content": "Xin chao"},
         C.GET_HISTORY: {"page": 1},
         C.GET_RACE_DETAIL: {"race_id": "race-1"},
         C.GET_LEADERBOARD: {"week_start": "2026-11-30", "page": 1},
@@ -127,7 +128,7 @@ class TestAuthorization(unittest.TestCase):
         self.assertIs(caught.exception.code, code)
 
     def test_policy_coverage(self):
-        self.assertEqual(len(COMMAND_POLICIES), 42)
+        self.assertEqual(len(COMMAND_POLICIES), 43)
         self.assertEqual(set(COMMAND_POLICIES), set(C))
         with self.assertRaises(TypeError):
             COMMAND_POLICIES[C.HELLO] = None
@@ -249,7 +250,7 @@ class TestAuthorization(unittest.TestCase):
         self.current = snapshot(R.ADMIN, A.ADMIN_DASHBOARD)
         for command in (C.LIST_ONLINE, C.LIST_ROOMS, C.CREATE, C.JOIN, C.LEAVE,
                         C.GET_ROOM, C.SET_DIFFICULTY, C.READY, C.UNREADY, C.REPLAY,
-                        C.PROGRESS, C.FINISH, C.GET_RESULT, C.CHAT_ROOM, C.CHAT_PRIVATE,
+                        C.PROGRESS, C.FINISH, C.GET_RESULT, C.CHAT_ROOM, C.CHAT_PRIVATE, C.CHAT_GLOBAL,
                         C.PRACTICE_START, C.PRACTICE_FINISH, C.PRACTICE_CANCEL):
             with self.subTest(command=command):
                 self.deny(command, E.FORBIDDEN)
@@ -341,6 +342,18 @@ class TestAuthorization(unittest.TestCase):
         for blocked in (room(W.COUNTDOWN), room(W.RACING), snapshot(activity=A.IN_PRACTICE), snapshot(R.ADMIN, A.ADMIN_DASHBOARD)):
             self.recipient = replace(blocked, connection_id="c2", session_id="s2")
             self.deny(C.CHAT_PRIVATE, E.CHAT_DISABLED)
+
+    def test_global_chat_gate(self):
+        for role in (R.PLAYER, R.GUEST):
+            self.current = snapshot(role)
+            self.allow(C.CHAT_GLOBAL)
+            self.current = replace(room(W.WAITING), role=role)
+            self.allow(C.CHAT_GLOBAL)
+            self.current = replace(room(W.FINISHED, P.COMPLETED), role=role)
+            self.allow(C.CHAT_GLOBAL)
+        for blocked in (room(W.COUNTDOWN), room(W.RACING, P.RACING), snapshot(activity=A.IN_PRACTICE)):
+            self.current = blocked
+            self.deny(C.CHAT_GLOBAL, E.CHAT_DISABLED)
 
     def test_private_chat_offline_and_identity(self):
         self.recipient = None

@@ -1,7 +1,7 @@
 """Active Vietnamese NFC text selection for races."""
 
 import random
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from uuid import NAMESPACE_DNS, uuid5
 
 from common.enums import Difficulty
@@ -101,6 +101,22 @@ class TextProvider:
         candidates = self._by_difficulty.get(difficulty, ())
         if not candidates:
             return None
+        return self._rng.choice(candidates)
+
+    def select_for_practice(
+        self,
+        difficulty: Difficulty,
+        *,
+        preferred_version_ids: Collection[str] = frozenset(),
+    ) -> TextPassage | None:
+        """Select one practice passage, preferring played texts when racing a ghost."""
+        candidates = self._by_difficulty.get(difficulty, ())
+        if not candidates:
+            return None
+        if preferred_version_ids:
+            preferred = tuple(item for item in candidates if item.text_version_id in preferred_version_ids)
+            if preferred:
+                return self._rng.choice(preferred)
         return self._rng.choice(candidates)
 
     def all_passages(self) -> tuple[TextPassage, ...]:

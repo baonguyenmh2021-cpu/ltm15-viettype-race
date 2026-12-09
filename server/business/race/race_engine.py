@@ -51,6 +51,7 @@ class FinishEffect:
     room_id: str
     result_item: RaceResultItem
     race_finished: RaceFinishedEffect | None = None
+    mistakes: tuple[tuple[str, int], ...] = ()
 
 
 type CountdownStepEffect = CountdownTickEffect | RaceStartedEffect
@@ -264,6 +265,7 @@ class RaceEngine:
             room_id=race.room_id,
             result_item=participant.to_result_item(),
             race_finished=race_finished,
+            mistakes=score.mistakes,
         )
 
     def get_result(self, race_id: str, session_id: str) -> RaceResultSnapshot:

@@ -1,7 +1,7 @@
 """Tkinter Canvas rendering 2-8 multiplayer race lanes from server RACE snapshots."""
 
 import tkinter as tk
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 from client.ui.theme import get_palette, theme_hook, theme_widget
 from common.enums import ParticipantState
@@ -23,6 +23,8 @@ _LANE_ACCENTS = (
 class RaceCanvas(tk.Canvas):
     """Draw lane tracks and move cars according to server RACE snapshots."""
 
+    _MAX_VISIBLE_HEIGHT = 148
+
     def __init__(
         self,
         parent: tk.Widget,
@@ -30,12 +32,29 @@ class RaceCanvas(tk.Canvas):
         members: Sequence[RoomMember],
         identity_id: str,
         font_family: str,
+        ghost_ids: Iterable[str] = (),
+        compact: bool = False,
+        borderless: bool = False,
     ) -> None:
-        height = max(124, len(members) * 44 + 18)
-        super().__init__(parent, height=height, highlightthickness=1)
-        theme_widget(self, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
+        self._compact = compact or len(members) >= 4
+        lane_step = 32 if self._compact else 40
+        base_pad = 10 if self._compact else 16
+        min_height = 68 if self._compact else 112
+        self._content_height = max(min_height, len(members) * lane_step + base_pad)
+        visible_height = min(self._content_height, self._MAX_VISIBLE_HEIGHT)
+        super().__init__(
+            parent,
+            height=visible_height,
+            highlightthickness=0 if borderless else 1,
+            yscrollincrement=16,
+        )
+        if borderless:
+            theme_widget(self, bg="SURFACE")
+        else:
+            theme_widget(self, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
         self._family = font_family
         self._identity_id = identity_id
+        self._ghost_ids = frozenset(ghost_ids)
         self._players: list[RacePlayerProgress] = [
             RacePlayerProgress(
                 id=member.id,
@@ -47,10 +66,19 @@ class RaceCanvas(tk.Canvas):
             for member in members
         ]
         self.bind("<Configure>", lambda _event: self._redraw())
+        self.bind("<MouseWheel>", self._on_mousewheel)
         theme_hook(self, "_redraw")
 
-    def update_players(self, players: Sequence[RacePlayerProgress]) -> None:
-        self._players = list(players)
+    @property
+    def needs_scroll(self) -> bool:
+        return self._content_height > self._MAX_VISIBLE_HEIGHT
+
+    def _on_mousewheel(self, event: tk.Event) -> None:
+        if self._content_height > max(1, self.winfo_height()):
+            self.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+    def update_players(self, players: Sequence[RoomMember] | Sequence[RacePlayerProgress]) -> None:
+        self._players = list(players)  # type: ignore[arg-type]
         self._redraw()
 
     def _redraw(self) -> None:
@@ -59,25 +87,45 @@ class RaceCanvas(tk.Canvas):
         self.delete("all")
         width = max(self.winfo_width(), 380)
         count = max(len(self._players), 1)
-        lane_height = max(40, (max(self.winfo_height(), count * 44 + 18) - 16) // count)
+        min_lane = 32 if self._compact else 38
+        step = 32 if self._compact else 40
+        base_pad = 10 if self._compact else 16
+        content_height = max(self.winfo_height(), count * step + base_pad)
+        self._content_height = count * min_lane + base_pad
+        lane_height = max(min_lane, (content_height - base_pad) // count)
+        scroll_height = max(self.winfo_height(), count * lane_height + base_pad)
+        self.configure(scrollregion=(0, 0, width, scroll_height))
 
-        track_start = 152
+        track_start = 166 if self._compact else 152
         finish_x = width - 98
         car_width = 34
 
         for index, player in enumerate(self._players):
-            center_y = 14 + index * lane_height + lane_height // 2
-            car_color_base, light_trail, dark_trail = _LANE_ACCENTS[index % len(_LANE_ACCENTS)]
-            color = p.BLUE if index == 0 else car_color_base
-            trail_color = p.BLUE_SOFT if (index == 0 and is_dark) else (dark_trail if is_dark else light_trail)
-            is_self = player.id == self._identity_id
-            label = f"{player.name} (Bạn)" if is_self else player.name
-            if len(label) > 17:
-                label = label[:16] + "…"
+            center_y = (
+                (5 if self._compact else 8) + index * lane_height + lane_height // 2
+            )
+            is_ghost = player.id in self._ghost_ids
+            is_self = (not is_ghost) and (player.id == self._identity_id)
+            if is_ghost:
+                color = "#8B5CF6"
+                trail_color = "#3B0764" if is_dark else "#EDE9FE"
+                label = player.name
+            else:
+                car_color_base, light_trail, dark_trail = _LANE_ACCENTS[index % len(_LANE_ACCENTS)]
+                color = p.BLUE if index == 0 else car_color_base
+                trail_color = p.BLUE_SOFT if (index == 0 and is_dark) else (dark_trail if is_dark else light_trail)
+                if is_self:
+                    label = player.name if player.name == "Bạn" else f"{player.name} (Bạn)"
+                else:
+                    label = player.name
+            max_label = 20 if self._compact else 17
+            if len(label) > max_label:
+                label = label[:max_label - 1] + "…"
 
             if is_self:
+                pad_y = 13 if self._compact else 16
                 self.create_rectangle(
-                    8, center_y - 16, width - 8, center_y + 16,
+                    8, center_y - pad_y, width - 8, center_y + pad_y,
                     fill=p.RACE_SELF_BG, outline=p.BLUE_LIGHT,
                 )
 
@@ -126,11 +174,14 @@ class RaceCanvas(tk.Canvas):
                 self.create_oval(wx, center_y + 6, wx + 7, center_y + 11, fill=p.TEXT, outline="")
             self.create_rectangle(
                 car_x, center_y - 8, car_x + car_width, center_y + 8,
-                fill=car_color, outline=p.TEXT if is_self else "", width=1,
+                fill=car_color,
+                outline=p.TEXT if (is_self or is_ghost) else "",
+                width=1,
+                dash=(3, 2) if is_ghost else (),
             )
             self.create_rectangle(
                 car_x + 9, center_y - 5, car_x + 23, center_y + 5,
-                fill=p.SURFACE, outline="",
+                fill=p.SURFACE_ALT if is_ghost else p.SURFACE, outline="",
             )
             self.create_rectangle(
                 car_x + car_width - 3, center_y - 6, car_x + car_width, center_y - 2,
@@ -142,11 +193,14 @@ class RaceCanvas(tk.Canvas):
             )
 
             if player.status is ParticipantState.COMPLETED:
-                status_text, status_color = "✓ Về đích", p.SUCCESS
+                status_text, status_color = ("✓ Đích PB", color) if is_ghost else ("✓ Về đích", p.SUCCESS)
             elif player.status is ParticipantState.DNF:
                 status_text, status_color = "✕ DNF", p.ERROR
             else:
-                status_text, status_color = f"{int(round(player.progress))}%", color if is_self else p.MUTED
+                status_text, status_color = (
+                    f"{int(round(player.progress))}%",
+                    color if (is_self or is_ghost) else p.MUTED,
+                )
             self.create_text(
                 width - 14, center_y, text=status_text, anchor="e",
                 fill=status_color, font=(self._family, 9, "bold"),

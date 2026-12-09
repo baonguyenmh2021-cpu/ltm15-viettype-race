@@ -624,6 +624,48 @@ class RaceRepository:
                 ),
             )
 
+    def get_best_solo_ghosts(
+        self, *, account_id: int, difficulty: Difficulty,
+    ) -> dict[str, dict[str, object]]:
+        """Return best eligible solo benchmark per active text version for one Player & difficulty."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT DISTINCT ON (sr.text_version_id)
+                       sr.text_version_id::text,
+                       tv.char_count,
+                       sr.correct_chars,
+                       sr.duration_ns
+                FROM solo_results sr
+                JOIN typing_text_versions tv ON tv.text_version_id = sr.text_version_id
+                JOIN typing_texts tt ON tt.text_id = tv.text_id
+                WHERE sr.account_id = %s
+                  AND tv.difficulty = %s
+                  AND tt.status = 'ACTIVE'
+                  AND sr.correct_chars * 2 >= tv.char_count
+                ORDER BY sr.text_version_id,
+                         (sr.correct_chars::double precision / sr.duration_ns) DESC,
+                         sr.duration_ns ASC,
+                         sr.finished_at DESC
+                """,
+                (account_id, difficulty.value),
+            ).fetchall()
+        ghosts: dict[str, dict[str, object]] = {}
+        for row in rows:
+            total_chars = int(row[1])
+            correct_chars = int(row[2])
+            duration_ns = int(row[3])
+            wpm = round((12_000_000_000.0 * correct_chars) / duration_ns, 2)
+            accuracy = round((100.0 * correct_chars) / total_chars, 2)
+            ghosts[str(row[0])] = {
+                "correct_chars": correct_chars,
+                "duration_ns": duration_ns,
+                "duration_ms": max(1, round(duration_ns / 1_000_000)),
+                "wpm": wpm,
+                "accuracy": accuracy,
+            }
+        return ghosts
+
     def get_practice_history(
         self, *, account_id: int, page: int, page_size: int,
     ) -> dict[str, object]:

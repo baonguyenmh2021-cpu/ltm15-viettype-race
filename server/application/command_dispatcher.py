@@ -48,7 +48,7 @@ _GROUPS = {
                         ClientCommand.READY, ClientCommand.UNREADY, ClientCommand.REPLAY),
     ServiceRoute.RACE: (ClientCommand.FINISH, ClientCommand.GET_RESULT),
     ServiceRoute.PROGRESS: (ClientCommand.PROGRESS,),
-    ServiceRoute.CHAT: (ClientCommand.CHAT_ROOM, ClientCommand.CHAT_PRIVATE),
+    ServiceRoute.CHAT: (ClientCommand.CHAT_ROOM, ClientCommand.CHAT_PRIVATE, ClientCommand.CHAT_GLOBAL),
     ServiceRoute.RANKING: (ClientCommand.GET_HISTORY, ClientCommand.GET_RACE_DETAIL,
                            ClientCommand.GET_RECORDS, ClientCommand.GET_LEADERBOARD,
                            ClientCommand.GET_PERFORMANCE),

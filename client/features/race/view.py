@@ -7,7 +7,10 @@ from collections.abc import Callable, Sequence
 from tkinter import ttk
 
 from client.features.race.race_canvas import RaceCanvas
-from client.features.race.typing_engine import TypingEngine, TypingSnapshot
+from client.features.race.typing_engine import (
+    TypingEngine, TypingSnapshot, describe_typing_feedback, format_initial_metrics,
+    format_typing_metrics, group_status_runs,
+)
 from client.network.progress_limiter import ProgressLimiter
 from client.ui.theme import (
     get_palette, release_widget_refs, theme_hook, theme_text_tag, theme_widget,
@@ -64,7 +67,8 @@ class RaceView(tk.Frame):
         self.status_banner = tk.StringVar(self, value="Chuẩn bị xuất phát")
         self.timer_label = tk.StringVar(self, value="3s")
         self.metrics_var = tk.StringVar(
-            self, value=f"Tạm tính: 0.0 WPM · 100.0% · 0/{self._typing.target_length}",
+            self,
+            value=format_initial_metrics(self._typing.target_words, self._typing.target_length),
         )
         self.hint_var = tk.StringVar(
             self, value="Đang đếm ngược. Ô nhập sẽ tự mở khi có hiệu lệnh GO.",
@@ -75,18 +79,18 @@ class RaceView(tk.Frame):
 
     def _build(self, room_snapshot: RoomSnapshot, text_content: str) -> None:
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(3, weight=1)
+        self.rowconfigure(3, weight=1, minsize=212)
         self._state_tone = "BLUE"
 
         header = tk.Frame(self)
         theme_widget(header, bg="BACKGROUND")
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 5))
         heading = tk.Frame(header)
         theme_widget(heading, bg="BACKGROUND")
         heading.pack(side="left", fill="x", expand=True)
         title_lbl = tk.Label(
             heading, text=room_snapshot.room_name,
-            font=(self._family, 20, "bold"), anchor="w",
+            font=(self._family, 18, "bold"), anchor="w",
         )
         theme_widget(title_lbl, bg="BACKGROUND", fg="TEXT")
         title_lbl.pack(fill="x")
@@ -107,19 +111,19 @@ class RaceView(tk.Frame):
 
         banner = tk.Frame(self, highlightthickness=1)
         theme_widget(banner, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
-        banner.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        banner.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         self._banner_accent = tk.Frame(banner, width=5)
         theme_widget(self._banner_accent, bg="BLUE")
         self._banner_accent.pack(side="left", fill="y")
         banner_body = tk.Frame(banner)
         theme_widget(banner_body, bg="SURFACE")
-        banner_body.pack(side="left", fill="both", expand=True, padx=18, pady=10)
+        banner_body.pack(side="left", fill="both", expand=True, padx=16, pady=7)
         left_info = tk.Frame(banner_body)
         theme_widget(left_info, bg="SURFACE")
         left_info.pack(side="left", fill="x", expand=True)
         self._banner_label = tk.Label(
             left_info, textvariable=self.status_banner,
-            font=(self._family, 15, "bold"), anchor="w",
+            font=(self._family, 14, "bold"), anchor="w",
         )
         theme_widget(self._banner_label, bg="SURFACE", fg="BLUE")
         self._banner_label.pack(fill="x")
@@ -139,30 +143,44 @@ class RaceView(tk.Frame):
         theme_widget(self._timer_widget, bg="BLUE_SOFT", fg="BLUE")
         self._timer_widget.pack()
 
+        canvas_box = tk.Frame(self, highlightthickness=1)
+        theme_widget(canvas_box, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
+        canvas_box.grid(row=2, column=0, sticky="ew", pady=(0, 6))
         self.canvas = RaceCanvas(
-            self,
+            canvas_box,
             members=room_snapshot.members,
             identity_id=self._identity_id,
             font_family=self._family,
+            borderless=True,
         )
-        self.canvas.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+        if self.canvas.needs_scroll:
+            canvas_scroll = ttk.Scrollbar(canvas_box, orient="vertical", command=self.canvas.yview)
+            self.canvas.configure(yscrollcommand=canvas_scroll.set)
+            canvas_scroll.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
 
         card = tk.Frame(self, highlightthickness=1)
         theme_widget(card, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
         card.grid(row=3, column=0, sticky="nsew")
         body = tk.Frame(card)
         theme_widget(body, bg="SURFACE")
-        body.pack(fill="both", expand=True, padx=18, pady=12)
+        body.pack(fill="both", expand=True, padx=16, pady=8)
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(3, weight=1, minsize=62)
 
         passage_lbl = tk.Label(
             body, text="Đoạn văn thi đấu",
             font=(self._family, 10, "bold"), anchor="w",
         )
         theme_widget(passage_lbl, bg="SURFACE", fg="TEXT")
-        passage_lbl.pack(fill="x", pady=(0, 4))
+        passage_lbl.grid(row=0, column=0, sticky="ew", pady=(0, 3))
+
+        target_box = tk.Frame(body)
+        theme_widget(target_box, bg="SURFACE")
+        target_box.grid(row=1, column=0, sticky="ew", pady=(0, 4))
         self.target_text = tk.Text(
-            body, height=3, wrap="word",
-            font=(self._family, 14), relief="flat", padx=14, pady=8,
+            target_box, height=2, wrap="word",
+            font=(self._family, 12), relief="flat", padx=12, pady=5,
             highlightthickness=1,
         )
         theme_widget(self.target_text, bg="SURFACE_ALT", fg="MUTED", highlightbackground="BORDER", highlightcolor="BORDER")
@@ -172,19 +190,39 @@ class RaceView(tk.Frame):
         theme_text_tag(self.target_text, "pending", foreground="MUTED", background="SURFACE_ALT")
         self.target_text.tag_add("pending", "1.0", "end-1c")
         self.target_text.configure(state="disabled")
-        self.target_text.pack(fill="x", pady=(0, 8))
+        target_scroll = ttk.Scrollbar(target_box, orient="vertical", command=self.target_text.yview)
+        self.target_text.configure(yscrollcommand=target_scroll.set)
+        target_scroll.pack(side="right", fill="y")
+        self.target_text.pack(side="left", fill="x", expand=True)
 
         self._hint_label = tk.Label(
             body, textvariable=self.hint_var,
-            font=(self._family, 10), anchor="w",
+            font=(self._family, 9), anchor="w",
         )
         theme_widget(self._hint_label, bg="SURFACE", fg="MUTED")
-        self._hint_label.pack(fill="x", pady=(0, 4))
+        self._hint_label.grid(row=2, column=0, sticky="ew", pady=(0, 4))
 
-        # Pack the action row on the bottom BEFORE typing_input so the Finish button is never clipped.
+        typing_box = tk.Frame(body)
+        theme_widget(typing_box, bg="SURFACE")
+        typing_box.grid(row=3, column=0, sticky="nsew")
+        self.typing_input = tk.Text(
+            typing_box, height=2, wrap="word",
+            font=(self._family, 12), relief="flat", padx=12, pady=6,
+            highlightthickness=1,
+        )
+        theme_widget(
+            self.typing_input, bg="SURFACE", fg="TEXT", insertbackground="TEXT",
+            highlightbackground="BORDER_STRONG", highlightcolor="BLUE",
+        )
+        self.typing_input.configure(state="disabled")
+        typing_scroll = ttk.Scrollbar(typing_box, orient="vertical", command=self.typing_input.yview)
+        self.typing_input.configure(yscrollcommand=typing_scroll.set)
+        typing_scroll.pack(side="right", fill="y")
+        self.typing_input.pack(side="left", fill="both", expand=True)
+
         action_row = tk.Frame(body)
         theme_widget(action_row, bg="SURFACE")
-        action_row.pack(side="bottom", fill="x", pady=(8, 0))
+        action_row.grid(row=4, column=0, sticky="ew", pady=(6, 0))
         self.finish_button = ttk.Button(
             action_row,
             text="Hoàn thành",
@@ -193,18 +231,6 @@ class RaceView(tk.Frame):
             state="disabled",
         )
         self.finish_button.pack(side="right")
-
-        self.typing_input = tk.Text(
-            body, height=3, wrap="word",
-            font=(self._family, 14), relief="flat", padx=12, pady=6,
-            highlightthickness=1,
-        )
-        theme_widget(
-            self.typing_input, bg="SURFACE", fg="TEXT", insertbackground="TEXT",
-            highlightbackground="BORDER", highlightcolor="BLUE",
-        )
-        self.typing_input.configure(state="disabled")
-        self.typing_input.pack(fill="both", expand=True)
 
         # Keep IME composition & caret untouched: schedule evaluation on idle after keystrokes.
         self.typing_input.bind("<KeyRelease>", self._schedule_evaluate)
@@ -269,25 +295,15 @@ class RaceView(tk.Frame):
         snap = self._typing.evaluate(raw_typed, elapsed_seconds=elapsed)
         self._apply_target_tags(snap)
         self._can_finish = snap.can_finish
-        self.metrics_var.set(
-            f"Tạm tính: {snap.temp_wpm:.1f} WPM · {snap.temp_accuracy:.1f}%"
-            f" · {snap.typed_length}/{snap.target_length}"
-        )
+        self.metrics_var.set(format_typing_metrics(snap))
         p = get_palette()
-        if snap.typed_length > snap.target_length:
-            self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
-            self._hint_label.configure(fg=p.MUTED)
-            self.message.set(
-                f"Đã nhập dư {snap.typed_length - snap.target_length} ký tự. Hãy xóa bớt trước khi Hoàn thành."
-            )
-        elif snap.can_finish:
-            self.hint_var.set("Đã gõ đủ ký tự! Bấm nút Hoàn thành (hoặc Ctrl+Enter) để nộp bài.")
-            self._hint_label.configure(fg=p.SUCCESS)
-            self.message.set("")
-        else:
-            self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
-            self._hint_label.configure(fg=p.MUTED)
-            self.message.set("")
+        hint_text, is_ready, warning = describe_typing_feedback(
+            snap,
+            ready_hint="Đã sẵn sàng nộp bài! Bấm nút Hoàn thành (hoặc Ctrl+Enter) để nộp bài.",
+        )
+        self.hint_var.set(hint_text)
+        self._hint_label.configure(fg=p.SUCCESS if is_ready else p.MUTED)
+        self.message.set(warning)
         self._sync_controls()
 
         to_send = self._limiter.update(snap.correct_chars)
@@ -300,8 +316,8 @@ class RaceView(tk.Frame):
         self.target_text.configure(state="normal")
         for tag in ("correct", "wrong", "pending"):
             self.target_text.tag_remove(tag, "1.0", "end")
-        for index, status in enumerate(snap.statuses):
-            self.target_text.tag_add(status, f"1.0 + {index} chars", f"1.0 + {index + 1} chars")
+        for status, start, end in group_status_runs(snap.statuses):
+            self.target_text.tag_add(status, f"1.0 + {start} chars", f"1.0 + {end} chars")
         self.target_text.configure(state="disabled")
 
     def _schedule_progress_flush(self) -> None:
@@ -355,7 +371,7 @@ class RaceView(tk.Frame):
         self._go_monotonic = now
         self._deadline_monotonic = now + max(0, time_limit_seconds)
         self.status_banner.set("GO! Bắt đầu gõ")
-        self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
+        self.hint_var.set("Đã mở khóa nhập liệu. Gõ tới từ cuối cùng và bấm Hoàn thành.")
         self._apply_state_colors()
         self._sync_controls()
         self.typing_input.focus_set()
@@ -364,14 +380,15 @@ class RaceView(tk.Frame):
     def update_progress(self, players: Sequence[RacePlayerProgress]) -> None:
         self.canvas.update_players(players)
 
-    def handle_finish_accepted(self, result: RaceResultItem) -> None:
+    def handle_finish_accepted(self, result: RaceResultItem, *, mistakes_text: str = "") -> None:
         self._submitting_finish = False
         self._completed = True
         self._state_tone = "SUCCESS"
         self._limiter.stop()
         self.status_banner.set(f"Hoàn thành! Hạng #{result.rank}")
+        mistake_suffix = f" · Ký tự hay sai: {mistakes_text}" if mistakes_text else ""
         self.hint_var.set(
-            f"Kết quả chính thức: {result.wpm:.2f} WPM · {result.accuracy:.2f}% · "
+            f"Kết quả chính thức: {result.wpm:.2f} WPM · {result.accuracy:.2f}%{mistake_suffix} · "
             "Đang chờ các người chơi khác về đích…"
         )
         self._apply_state_colors()

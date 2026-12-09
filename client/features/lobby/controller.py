@@ -3,6 +3,7 @@
 import time
 from dataclasses import dataclass
 
+from client.features.race.typing_engine import parse_char_mistakes
 from client.network.client_session import ClientSession, RequestSubmissionError
 from client.network.request_tracker import RequestResult, RequestStatus
 from common.commands import ClientCommand, ServerMessage
@@ -31,7 +32,7 @@ _LIST_ERRORS = {
     ErrorCode.INVALID_RACE_ID: "Mã cuộc đua không hợp lệ.",
     ErrorCode.ALREADY_FINISHED: "Bạn đã hoàn thành cuộc đua này.",
     ErrorCode.RACE_TIMEOUT: "Đã quá thời hạn cuộc đua.",
-    ErrorCode.INVALID_FINISH_LENGTH: "Nội dung chưa đủ hoặc vượt độ dài đoạn văn gốc.",
+    ErrorCode.INVALID_FINISH_LENGTH: "Nội dung chưa gõ tới từ cuối, dư từ hoặc vượt quá giới hạn độ dài.",
     ErrorCode.INVALID_DURATION: "Thời gian hoàn thành không hợp lệ.",
     ErrorCode.PARTICIPANT_DNF: "Bạn đã ở trạng thái DNF.",
 }
@@ -76,6 +77,7 @@ class LobbyController:
         self._session = session
         self._room_update: dict[str, object] | None = None
         self._race_events: list[DecodedMessage] = []
+        self.last_finish_mistakes: tuple[tuple[str, int], ...] = ()
 
     def list_rooms(
         self, *, page: int = 1, search: str = "", difficulty: Difficulty | None = None,
@@ -139,6 +141,7 @@ class LobbyController:
     def submit_finish(self, race_id: str, content: str) -> RaceResultItem:
         """Send FINISH and return the official server-scored participant result."""
         data = self._request(ClientCommand.FINISH, {"race_id": race_id, "content": content})
+        self.last_finish_mistakes = parse_char_mistakes(data.get("mistakes"))
         try:
             return RaceResultItem(
                 id="",

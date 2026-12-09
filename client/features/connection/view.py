@@ -12,7 +12,8 @@ from client.features.admin.view import AdminView
 from client.features.auth.controller import AuthController, AuthError, AuthIdentity
 from client.features.auth.view import AuthView
 from client.features.chat.controller import (
-    ChatController, ChatError, parse_online_users, parse_private_chat, parse_room_chat,
+    ChatController, ChatError, parse_global_chat, parse_online_users, parse_private_chat,
+    parse_room_chat,
 )
 from client.features.chat.online_view import OnlineChatView
 from client.features.connection.controller import ConnectionController, ConnectionInfo
@@ -24,6 +25,7 @@ from client.features.practice.controller import PracticeController
 from client.features.practice.view import PracticeView
 from client.features.profile.view import ProfileView
 from client.features.race.result_view import ResultView
+from client.features.race.typing_engine import format_char_mistakes
 from client.features.race.view import RaceView
 from client.features.ranking.controller import PlayerProfile, RankingController
 from client.features.ranking.history_view import HistoryView
@@ -78,6 +80,7 @@ class ConnectionView:
         self._room_view: RoomView | None = None
         self._race_view: RaceView | None = None
         self._result_view: ResultView | None = None
+        self._last_race_mistakes: tuple[str, str] | None = None
         self._servers: dict[str, DiscoveredServer] = {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="connection-ui")
         self._task: Future[object] | None = None
@@ -741,6 +744,7 @@ class ConnectionView:
         self._ranking_controller = None
         self._practice_controller = None
         self._identity = None
+        self._last_race_mistakes = None
         self._active_tab = "lobby"
         self._connection_body.grid()
 
@@ -800,8 +804,13 @@ class ConnectionView:
             return
 
         def on_finish_ok(item: RaceResultItem) -> None:
+            mistakes = controller.last_finish_mistakes
+            mistakes_text = (
+                format_char_mistakes(mistakes, limit=5) if mistakes else "Không có ký tự sai"
+            )
+            self._last_race_mistakes = (race_id, mistakes_text)
             if self._race_view is not None and self._race_view.race_id == race_id:
-                self._race_view.handle_finish_accepted(item)
+                self._race_view.handle_finish_accepted(item, mistakes_text=mistakes_text)
                 self._drain_room_events()
 
         def on_finish_err(error: Exception) -> None:
@@ -970,6 +979,10 @@ class ConnectionView:
                 self._room_view.message.set("Cuộc đua đã bị hủy vì không đủ người chơi.")
         elif event.command is ServerMessage.RESULT:
             result = parse_race_result(body)
+            mistakes_text = ""
+            if self._last_race_mistakes is not None and self._last_race_mistakes[0] == result.race_id:
+                mistakes_text = self._last_race_mistakes[1]
+            self._last_race_mistakes = None
             if self._race_view is not None and result.race_id == self._race_view.race_id:
                 self._race_view.destroy()
                 self._race_view = None
@@ -986,6 +999,7 @@ class ConnectionView:
                     font_family=self._family,
                     on_replay=self._replay_room,
                     on_leave=self._leave_room,
+                    mistakes_text=mistakes_text,
                 )
                 self._result_view.grid(row=1, column=0, sticky="nsew", padx=44, pady=22)
         elif event.command is ServerMessage.SAVE_STATUS and self._result_view is not None:
@@ -1088,14 +1102,23 @@ class ConnectionView:
                 if msg.room_id == self._room_view.room_id:
                     is_self = self._identity is not None and msg.sender_id == self._identity.session_id
                     self._room_view.append_chat(msg.sender_name, msg.content, msg.sent_at, is_self=is_self)
-            elif event.command is ServerMessage.PRIVATE_MESSAGE and self._online_view is not None:
-                msg = parse_private_chat(event.payload)
-                self._online_view.receive_private_message(msg)
-                if self._active_tab != "online" and self._result is not None:
-                    self._set_status(
-                        f"Tin nhắn riêng mới từ {msg.sender_name}: {msg.content[:40]}",
-                        BLUE,
-                    )
+            elif event.command in (ServerMessage.PRIVATE_MESSAGE, ServerMessage.GLOBAL_MESSAGE) and self._online_view is not None:
+                in_active_typing = (
+                    self._race_view is not None
+                    or (self._practice_view is not None and self._practice_view.is_active)
+                )
+                toast: str | None = None
+                if event.command is ServerMessage.PRIVATE_MESSAGE:
+                    msg = parse_private_chat(event.payload)
+                    self._online_view.receive_private_message(msg)
+                    toast = f"Tin nhắn riêng mới từ {msg.sender_name}: {msg.content[:40]}"
+                else:
+                    msg = parse_global_chat(event.payload)
+                    if self._identity is None or msg.sender_id != self._identity.session_id:
+                        self._online_view.receive_global_message(msg)
+                        toast = f"Chat chung ({msg.sender_name}): {msg.content[:40]}"
+                if toast and self._active_tab != "online" and not in_active_typing and self._result is not None:
+                    self._set_status(toast, BLUE)
 
     def close(self) -> None:
         if self._closing_task is None:

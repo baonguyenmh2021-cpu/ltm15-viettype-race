@@ -31,6 +31,7 @@ CLIENT_EXAMPLES = [
     ('GET_RESULT', {'req_id': 'q23', 'race_id': 'R001'}),
     ('CHAT_ROOM', {'req_id': 'q24', 'room_id': 'VN0001', 'content': 'Chào bạn'}),
     ('CHAT_PRIVATE', {'req_id': 'q25', 'recipient_id': 'S002', 'content': 'Chào bạn'}),
+    ('CHAT_GLOBAL', {'req_id': 'q43', 'content': 'Chào mọi người'}),
     ('GET_HISTORY', {'req_id': 'q26', 'page': 1, 'page_size': 20}),
     ('GET_RACE_DETAIL', {'req_id': 'q27', 'race_id': 'R001'}),
     ('GET_RECORDS', {'req_id': 'q28'}),
@@ -98,6 +99,11 @@ class TestValidators(unittest.TestCase):
     def test_text(self):
         validate_client_payload('ADD_TEXT',{'req_id':'q1','title':'Sample','content':'ệ'*50,'difficulty':'EASY'})
         self.reject('ADD_TEXT',{'req_id':'q1','title':'Sample','content':'line1\nline2','difficulty':'EASY'},E.INVALID_TEXT_CONTENT)
+        validate_client_payload('PRACTICE_START',{'req_id':'q39','difficulty':'EASY','with_ghost':True})
+        validate_client_payload('PRACTICE_START',{'req_id':'q39','difficulty':'EASY','with_ghost':False})
+        for bad_ghost in ('true', 1, None):
+            with self.subTest(with_ghost=bad_ghost):
+                self.reject('PRACTICE_START',{'req_id':'q39','difficulty':'EASY','with_ghost':bad_ghost},E.INVALID_ARGUMENT)
     def test_discovery(self):
         discover={'protocol':'VTRP','version':'1.0','nonce':'abc123'}
         validate_discovery_payload('DISCOVER',discover)

@@ -67,6 +67,29 @@ class _RecordingPracticeRaceRepo:
             })
         return {"page": page, "page_size": page_size, "total": len(items), "entries": entries}
 
+    def get_best_solo_ghosts(self, *, account_id: int, difficulty: Difficulty) -> dict[str, dict[str, object]]:
+        with self._lock:
+            items = [job for job in self.saved_jobs if job.account_id == account_id]
+        total_chars = 81  # matches easy_text length in _start_server
+        ghosts: dict[str, dict[str, object]] = {}
+        for job in items:
+            if difficulty is not Difficulty.EASY or job.text_version_id != "tv-easy-1":
+                continue
+            if job.correct_chars * 2 < total_chars:
+                continue
+            wpm = round((12_000_000_000.0 * job.correct_chars) / job.duration_ns, 2)
+            accuracy = round((100.0 * job.correct_chars) / total_chars, 2)
+            prev = ghosts.get(job.text_version_id)
+            if prev is None or (job.correct_chars * int(prev["duration_ns"]) > int(prev["correct_chars"]) * job.duration_ns):
+                ghosts[job.text_version_id] = {
+                    "correct_chars": job.correct_chars,
+                    "duration_ns": job.duration_ns,
+                    "duration_ms": max(1, round(job.duration_ns / 1_000_000)),
+                    "wpm": wpm,
+                    "accuracy": accuracy,
+                }
+        return ghosts
+
 
 def _collect_until(controller: PracticeController, command: ServerMessage, *, timeout: float = 5.0):
     collected = []
@@ -188,6 +211,28 @@ class TestPracticeFlow(unittest.TestCase):
         self.assertEqual(history.total, 1)
         self.assertEqual(history.entries[0].practice_id, started.practice_id)
 
+        # Second run with Ghost enabled receives personal-best ghost and detects weak keys on finish.
+        practice.clear_events()
+        started2 = practice.start(Difficulty.EASY, with_ghost=True)
+        events2 = _collect_until(practice, ServerMessage.PRACTICE_GO, timeout=5.0)
+        text_ev2 = next(ev for ev in events2 if ev.command is ServerMessage.PRACTICE_TEXT)
+        ghost = text_ev2.payload.get("ghost")
+        self.assertIsNotNone(ghost)
+        self.assertEqual(ghost["correct_chars"], result.correct_chars)
+        self.assertGreater(ghost["wpm"], 0.0)
+
+        mistyped = "Buoi" + text_ev2.payload["content"][4:]
+        result2 = practice.finish(started2.practice_id, mistyped)
+        self.assertIn(("ổ", 1), result2.mistakes)
+
+        # Third run with Ghost disabled omits ghost payload.
+        practice.clear_events()
+        started3 = practice.start(Difficulty.EASY, with_ghost=False)
+        events3 = _collect_until(practice, ServerMessage.PRACTICE_GO, timeout=5.0)
+        text_ev3 = next(ev for ev in events3 if ev.command is ServerMessage.PRACTICE_TEXT)
+        self.assertIsNone(text_ev3.payload.get("ghost"))
+        practice.cancel(started3.practice_id)
+
     def test_guest_practice_cancel_and_timeout(self) -> None:
         accounts = _InMemoryAccountRepo()
         race_repo = _RecordingPracticeRaceRepo()
@@ -227,6 +272,36 @@ class TestPracticeFlow(unittest.TestCase):
             (ErrorCode.INVALID_STATE, ErrorCode.PRACTICE_ALREADY_FINISHED),
         )
         self.assertEqual(len(race_repo.saved_jobs), 0)
+
+    def test_guest_ram_ghost_benchmark_without_database(self) -> None:
+        runtime = self._start_server(accounts=None, race_repo=None, countdown_seconds=1, timeout_seconds=10.0)
+        host, port = runtime.network.server.bound_address
+
+        session = ClientSession(host, port)
+        session.connect()
+        self.addCleanup(session.close)
+
+        AuthController(session).enter_guest("KhachGhost")
+        practice = PracticeController(session)
+
+        started1 = practice.start(Difficulty.EASY, with_ghost=True)
+        events1 = _collect_until(practice, ServerMessage.PRACTICE_GO, timeout=5.0)
+        text_ev1 = next(ev for ev in events1 if ev.command is ServerMessage.PRACTICE_TEXT)
+        self.assertIsNone(text_ev1.payload.get("ghost"))
+
+        content1 = str(text_ev1.payload["content"])
+        res1 = practice.finish(started1.practice_id, content1)
+        self.assertFalse(res1.saved)
+        self.assertEqual(res1.mistakes, ())
+
+        practice.clear_events()
+        started2 = practice.start(Difficulty.EASY, with_ghost=True)
+        events2 = _collect_until(practice, ServerMessage.PRACTICE_GO, timeout=5.0)
+        text_ev2 = next(ev for ev in events2 if ev.command is ServerMessage.PRACTICE_TEXT)
+        ghost2 = text_ev2.payload.get("ghost")
+        self.assertIsNotNone(ghost2)
+        self.assertIn("KhachGhost", ghost2["name"])
+        practice.cancel(started2.practice_id)
 
 
 if __name__ == "__main__":

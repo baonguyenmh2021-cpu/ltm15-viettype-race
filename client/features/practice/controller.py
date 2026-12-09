@@ -3,6 +3,7 @@
 import time
 from dataclasses import dataclass
 
+from client.features.race.typing_engine import parse_char_mistakes
 from client.network.client_session import ClientSession, RequestSubmissionError
 from client.network.request_tracker import RequestResult, RequestStatus
 from common.commands import ClientCommand, ServerMessage
@@ -30,7 +31,7 @@ _PRACTICE_ERRORS = {
     ErrorCode.PRACTICE_NOT_FOUND: "Không tìm thấy phiên luyện tập.",
     ErrorCode.PRACTICE_ALREADY_FINISHED: "Lượt luyện tập này đã kết thúc.",
     ErrorCode.PRACTICE_TIMEOUT: "Đã hết thời gian luyện tập.",
-    ErrorCode.INVALID_FINISH_LENGTH: "Độ dài văn bản gửi lên chưa khớp.",
+    ErrorCode.INVALID_FINISH_LENGTH: "Nội dung chưa gõ tới từ cuối, dư từ hoặc vượt quá giới hạn độ dài.",
     ErrorCode.INVALID_DURATION: "Thời gian hoàn thành không hợp lệ.",
 }
 
@@ -51,6 +52,37 @@ class PracticeStarted:
 
 
 @dataclass(frozen=True, slots=True)
+class PracticeGhost:
+    name: str
+    wpm: float
+    accuracy: float
+    correct_chars: int
+    duration_ms: int
+
+
+def parse_practice_ghost(raw: object) -> PracticeGhost | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        name = str(raw["name"])
+        wpm = float(raw["wpm"])
+        accuracy = float(raw["accuracy"])
+        correct_chars = int(raw["correct_chars"])
+        duration_ms = int(raw["duration_ms"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if duration_ms <= 0:
+        return None
+    return PracticeGhost(
+        name=name,
+        wpm=wpm,
+        accuracy=accuracy,
+        correct_chars=correct_chars,
+        duration_ms=duration_ms,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class PracticeFinishResult:
     practice_id: str
     status: str
@@ -60,6 +92,7 @@ class PracticeFinishResult:
     total_chars: int
     duration_ms: int
     saved: bool
+    mistakes: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,8 +124,11 @@ class PracticeController:
         self._session = session
         self._events: list[DecodedMessage] = []
 
-    def start(self, difficulty: Difficulty) -> PracticeStarted:
-        data = self._request(ClientCommand.PRACTICE_START, {"difficulty": difficulty.value})
+    def start(self, difficulty: Difficulty, *, with_ghost: bool = True) -> PracticeStarted:
+        data = self._request(
+            ClientCommand.PRACTICE_START,
+            {"difficulty": difficulty.value, "with_ghost": with_ghost},
+        )
         return PracticeStarted(
             practice_id=data["practice_id"],
             difficulty=Difficulty(data["difficulty"]),
@@ -113,6 +149,7 @@ class PracticeController:
             total_chars=int(data["total_chars"]),
             duration_ms=int(data["duration_ms"]),
             saved=bool(data.get("saved", False)),
+            mistakes=parse_char_mistakes(data.get("mistakes")),
         )
 
     def cancel(self, practice_id: str) -> None:

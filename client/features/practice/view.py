@@ -9,16 +9,22 @@ from datetime import datetime, timedelta, timezone
 from tkinter import ttk
 
 from client.features.practice.controller import (
-    PracticeController, PracticeError, PracticeFinishResult, PracticeHistoryPage, PracticeStarted,
+    PracticeController, PracticeError, PracticeFinishResult, PracticeGhost, PracticeHistoryPage,
+    PracticeStarted, parse_practice_ghost,
 )
-from client.features.race.typing_engine import TypingEngine, TypingSnapshot
+from client.features.race.race_canvas import RaceCanvas
+from client.features.race.typing_engine import (
+    TypingEngine, TypingSnapshot, describe_typing_feedback, format_char_mistakes,
+    format_initial_metrics, format_typing_metrics, group_status_runs,
+)
 from client.ui.theme import (
     ERROR, MUTED, SUCCESS, configure_zebra_tags, get_palette, release_widget_refs,
     resolve_theme_color, theme_hook, theme_text_tag, theme_widget,
 )
 from common.commands import ServerMessage
-from common.enums import Difficulty, Role
+from common.enums import Difficulty, ParticipantState, Role
 from common.error_codes import ErrorCode
+from common.models import RacePlayerProgress, RoomMember
 from common.protocol import DecodedMessage
 
 
@@ -79,7 +85,14 @@ class PracticeView(tk.Frame):
         self._history_page: PracticeHistoryPage | None = None
         self._banner_tone = "BLUE"
         self._feedback_kind = "MUTED"
+        self._active_ghost: PracticeGhost | None = None
+        self._player_correct_chars = 0
+        self._target_char_count = 0
+        self._session_weak_keys: dict[str, int] = {}
 
+        self.ghost_enabled_var = tk.BooleanVar(self, value=True)
+        self.ghost_status_var = tk.StringVar(self, value="👻 Bóng ma: Bật (tự so tốc độ với kỷ lục tốt nhất)")
+        self.weak_keys_var = tk.StringVar(self, value="Phím hay sai (phiên): Chưa ghi nhận lỗi.")
         self.difficulty_var = tk.StringVar(self, value="Dễ (EASY)")
         self.status_banner = tk.StringVar(self, value="Chọn độ khó và bấm Bắt đầu luyện tập")
         self.timer_label = tk.StringVar(self, value="—")
@@ -97,19 +110,28 @@ class PracticeView(tk.Frame):
 
     def _build(self) -> None:
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
         if self._role is Role.PLAYER:
+            self.rowconfigure(2, weight=4, minsize=345)
             self.rowconfigure(3, weight=1)
+        else:
+            self.rowconfigure(2, weight=1)
 
         header = tk.Frame(self)
         theme_widget(header, bg="BACKGROUND")
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         hdr_lbl = tk.Label(
             header, text="Luyện tập cá nhân",
             font=(self._family, 22, "bold"), anchor="w",
         )
         theme_widget(hdr_lbl, bg="BACKGROUND", fg="TEXT")
         hdr_lbl.pack(side="left", fill="x", expand=True)
+        self.ghost_toggle = ttk.Checkbutton(
+            header,
+            text="Đua bóng ma",
+            variable=self.ghost_enabled_var,
+            command=self._on_ghost_toggled,
+        )
+        self.ghost_toggle.pack(side="left", padx=(0, 10))
         self.difficulty_picker = ttk.Combobox(
             header,
             textvariable=self.difficulty_var,
@@ -129,13 +151,13 @@ class PracticeView(tk.Frame):
 
         banner = tk.Frame(self, highlightthickness=1)
         theme_widget(banner, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
-        banner.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        banner.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         self._banner_accent = tk.Frame(banner, width=5)
         theme_widget(self._banner_accent, bg="BLUE")
         self._banner_accent.pack(side="left", fill="y")
         banner_body = tk.Frame(banner)
         theme_widget(banner_body, bg="SURFACE")
-        banner_body.pack(side="left", fill="both", expand=True, padx=18, pady=10)
+        banner_body.pack(side="left", fill="both", expand=True, padx=14, pady=6)
         left_info = tk.Frame(banner_body)
         theme_widget(left_info, bg="SURFACE")
         left_info.pack(side="left", fill="x", expand=True)
@@ -163,21 +185,52 @@ class PracticeView(tk.Frame):
 
         arena = tk.Frame(self, highlightthickness=1)
         theme_widget(arena, bg="SURFACE", highlightbackground="BORDER", highlightcolor="BORDER")
-        arena.grid(row=2, column=0, sticky="nsew", pady=(0, 10))
+        arena.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
         arena_body = tk.Frame(arena)
         theme_widget(arena_body, bg="SURFACE")
-        arena_body.pack(fill="both", expand=True, padx=18, pady=12)
+        arena_body.pack(fill="both", expand=True, padx=14, pady=8)
 
+        passage_row = tk.Frame(arena_body)
+        theme_widget(passage_row, bg="SURFACE")
+        passage_row.pack(fill="x", pady=(0, 3))
         self.passage_title = tk.StringVar(self, value="Đoạn văn luyện tập")
         p_lbl = tk.Label(
-            arena_body, textvariable=self.passage_title,
+            passage_row, textvariable=self.passage_title,
             font=(self._family, 10, "bold"), anchor="w",
         )
         theme_widget(p_lbl, bg="SURFACE", fg="TEXT")
-        p_lbl.pack(fill="x", pady=(0, 4))
+        p_lbl.pack(side="left", fill="x", expand=True)
+        self._ghost_status_lbl = tk.Label(
+            passage_row, textvariable=self.ghost_status_var,
+            font=(self._family, 9, "bold"), anchor="e",
+        )
+        theme_widget(self._ghost_status_lbl, bg="SURFACE", fg="BLUE")
+        self._ghost_status_lbl.pack(side="right", padx=(10, 0))
+
+        self.ghost_canvas = RaceCanvas(
+            arena_body,
+            members=(
+                RoomMember("you", "Bạn", False),
+                RoomMember("ghost", "Bóng ma", False),
+            ),
+            identity_id="you",
+            font_family=self._family,
+            ghost_ids=("ghost",),
+            compact=True,
+        )
+        self.ghost_canvas.pack(fill="x", pady=(0, 5))
+
+        target_box = tk.Frame(arena_body)
+        theme_widget(target_box, bg="SURFACE")
+        target_box.pack(fill="x", pady=(0, 5))
         self.target_text = tk.Text(
-            arena_body, height=3, wrap="word",
-            font=(self._family, 13), relief="flat", padx=14, pady=8,
+            target_box,
+            height=2 if self._role is Role.PLAYER else 3,
+            wrap="word",
+            font=(self._family, 12),
+            relief="flat",
+            padx=12,
+            pady=5,
             highlightthickness=1,
         )
         theme_widget(self.target_text, bg="SURFACE_ALT", fg="MUTED", highlightbackground="BORDER", highlightcolor="BORDER")
@@ -185,41 +238,59 @@ class PracticeView(tk.Frame):
         theme_text_tag(self.target_text, "wrong", foreground="ERROR", background="ERROR_BG")
         theme_text_tag(self.target_text, "pending", foreground="MUTED", background="SURFACE_ALT")
         self.target_text.configure(state="disabled")
-        self.target_text.pack(fill="x", pady=(0, 8))
+        target_scroll = ttk.Scrollbar(target_box, orient="vertical", command=self.target_text.yview)
+        self.target_text.configure(yscrollcommand=target_scroll.set)
+        target_scroll.pack(side="right", fill="y")
+        self.target_text.pack(side="left", fill="x", expand=True)
 
         self._hint_label = tk.Label(
             arena_body, textvariable=self.hint_var,
-            font=(self._family, 10), anchor="w",
+            font=(self._family, 9), anchor="w",
         )
         theme_widget(self._hint_label, bg="SURFACE", fg="MUTED")
-        self._hint_label.pack(fill="x", pady=(0, 4))
+        self._hint_label.pack(fill="x", pady=(0, 3))
 
         action_row = tk.Frame(arena_body)
         theme_widget(action_row, bg="SURFACE")
-        action_row.pack(side="bottom", fill="x", pady=(8, 0))
+        action_row.pack(side="bottom", fill="x", pady=(4, 0))
+        info_col = tk.Frame(action_row)
+        theme_widget(info_col, bg="SURFACE")
+        info_col.pack(side="left", fill="x", expand=True)
+        self._weak_keys_lbl = tk.Label(
+            info_col, textvariable=self.weak_keys_var,
+            font=(self._family, 9, "bold"), anchor="w",
+        )
+        theme_widget(self._weak_keys_lbl, bg="SURFACE", fg="MUTED")
+        self._weak_keys_lbl.pack(fill="x")
         self._feedback = tk.Label(
-            action_row, textvariable=self.message,
-            font=(self._family, 10), anchor="w",
+            info_col, textvariable=self.message,
+            font=(self._family, 9), anchor="w",
         )
         theme_widget(self._feedback, bg="SURFACE", fg="MUTED")
-        self._feedback.pack(side="left", fill="x", expand=True)
+        self._feedback.pack(fill="x")
         self.finish_button = ttk.Button(
             action_row, text="Hoàn thành", style="Connect.TButton",
             command=self._submit_finish, state="disabled",
         )
-        self.finish_button.pack(side="right")
+        self.finish_button.pack(side="right", padx=(10, 0))
 
+        typing_box = tk.Frame(arena_body)
+        theme_widget(typing_box, bg="SURFACE")
+        typing_box.pack(fill="both", expand=True)
         self.typing_input = tk.Text(
-            arena_body, height=3, wrap="word",
-            font=(self._family, 13), relief="flat", padx=12, pady=6,
+            typing_box, height=2 if self._role is Role.PLAYER else 3, wrap="word",
+            font=(self._family, 12), relief="flat", padx=12, pady=6,
             highlightthickness=1,
         )
         theme_widget(
             self.typing_input, bg="SURFACE", fg="TEXT", insertbackground="TEXT",
-            highlightbackground="BORDER", highlightcolor="BLUE",
+            highlightbackground="BORDER_STRONG", highlightcolor="BLUE",
         )
         self.typing_input.configure(state="disabled")
-        self.typing_input.pack(fill="both", expand=True)
+        typing_scroll = ttk.Scrollbar(typing_box, orient="vertical", command=self.typing_input.yview)
+        self.typing_input.configure(yscrollcommand=typing_scroll.set)
+        typing_scroll.pack(side="right", fill="y")
+        self.typing_input.pack(side="left", fill="both", expand=True)
         self.typing_input.bind("<KeyRelease>", self._schedule_evaluate)
         self.typing_input.bind("<<Modified>>", self._on_modified)
         self.typing_input.bind("<Control-Return>", lambda _event: (self._submit_finish(), "break")[1])
@@ -232,7 +303,7 @@ class PracticeView(tk.Frame):
             hist_card.grid(row=3, column=0, sticky="nsew")
             hist_body = tk.Frame(hist_card)
             theme_widget(hist_body, bg="SURFACE")
-            hist_body.pack(fill="both", expand=True, padx=18, pady=10)
+            hist_body.pack(fill="both", expand=True, padx=14, pady=6)
 
             hist_hdr = tk.Frame(hist_body)
             theme_widget(hist_hdr, bg="SURFACE")
@@ -265,7 +336,7 @@ class PracticeView(tk.Frame):
                 show="headings",
                 style="Servers.Treeview",
                 selectmode="none",
-                height=4,
+                height=2,
             )
             configure_zebra_tags(self.history_table)
             for key, label, width, stretch in cols:
@@ -317,9 +388,70 @@ class PracticeView(tk.Frame):
         if self.is_active and self._started:
             self.typing_input.configure(highlightbackground=p.BLUE, highlightcolor=p.BLUE, highlightthickness=2)
         else:
-            self.typing_input.configure(highlightbackground=p.BORDER, highlightcolor=p.BLUE, highlightthickness=1)
+            self.typing_input.configure(highlightbackground=p.BORDER_STRONG, highlightcolor=p.BLUE, highlightthickness=1)
         self._hint_label.configure(fg=p.SUCCESS if self._can_finish else p.MUTED)
         self._feedback.configure(fg=resolve_theme_color(self._feedback_kind))
+        self._ghost_status_lbl.configure(
+            fg=p.BLUE if (self._active_ghost is not None or self.ghost_enabled_var.get()) else p.MUTED,
+        )
+        self._weak_keys_lbl.configure(fg=p.ERROR if self._session_weak_keys else p.MUTED)
+
+    def _on_ghost_toggled(self) -> None:
+        if not self.is_active:
+            self.ghost_status_var.set(
+                "👻 Bóng ma: Bật (tự so tốc độ với kỷ lục tốt nhất)"
+                if self.ghost_enabled_var.get()
+                else "Bóng ma: Đang tắt"
+            )
+            self._update_ghost_canvas(elapsed_seconds=0.0)
+            self.refresh_theme()
+
+    def _update_ghost_canvas(
+        self,
+        *,
+        elapsed_seconds: float | None = None,
+        completed: bool = False,
+    ) -> None:
+        if completed:
+            player_progress = 100.0
+            player_status = ParticipantState.COMPLETED
+        else:
+            player_progress = (
+                (100.0 * self._player_correct_chars) / self._target_char_count
+                if self._target_char_count > 0 else 0.0
+            )
+            player_status = (
+                ParticipantState.RACING if self._started else ParticipantState.PENDING_START
+            )
+
+        if not self.ghost_enabled_var.get():
+            ghost_label = "Bóng ma (tắt)"
+            ghost_progress = 0.0
+            ghost_status = ParticipantState.PENDING_START
+        elif self._active_ghost is None:
+            ghost_label = "Bóng ma (chưa có PB)"
+            ghost_progress = 0.0
+            ghost_status = ParticipantState.PENDING_START
+        else:
+            ghost_label = f"Bóng ma ({self._active_ghost.wpm:.0f} WPM)"
+            if elapsed_seconds is None:
+                elapsed_seconds = (
+                    max(0.0, time.monotonic() - self._go_monotonic)
+                    if self._go_monotonic is not None else 0.0
+                )
+            duration_s = max(0.001, self._active_ghost.duration_ms / 1000.0)
+            ratio = min(1.0, max(0.0, elapsed_seconds / duration_s))
+            ghost_progress = round(ratio * 100.0, 1)
+            ghost_status = (
+                ParticipantState.COMPLETED
+                if ratio >= 1.0
+                else (ParticipantState.RACING if self._started else ParticipantState.PENDING_START)
+            )
+
+        self.ghost_canvas.update_players([
+            RacePlayerProgress("you", "Bạn", self._player_correct_chars, round(player_progress, 1), player_status),
+            RacePlayerProgress("ghost", ghost_label, 0, ghost_progress, ghost_status),
+        ])
 
     def refresh(self) -> None:
         if self._role is Role.PLAYER and not self.is_active:
@@ -356,6 +488,7 @@ class PracticeView(tk.Frame):
         if self._busy or self.is_active:
             return
         difficulty = _DIFFICULTY_OPTIONS[self.difficulty_var.get()]
+        with_ghost = bool(self.ghost_enabled_var.get())
         self._set_message("Đang khởi tạo phiên luyện tập…")
         controller = self._controller
 
@@ -369,7 +502,11 @@ class PracticeView(tk.Frame):
             self._sync_controls()
             self.poll_events()
 
-        self._submit(lambda: controller.start(difficulty), on_started, on_error=self._failure)
+        self._submit(
+            lambda: controller.start(difficulty, with_ghost=with_ghost),
+            on_started,
+            on_error=self._failure,
+        )
 
     def _cancel_practice(self) -> None:
         if self._busy or not self.is_active or self._practice_id is None:
@@ -402,6 +539,18 @@ class PracticeView(tk.Frame):
         if event.command is ServerMessage.PRACTICE_TEXT:
             self._typing = TypingEngine(body["content"])
             self._text_received = True
+            self._player_correct_chars = 0
+            self._target_char_count = int(body.get("char_count", self._typing.target_length))
+            ghost = parse_practice_ghost(body.get("ghost")) if self.ghost_enabled_var.get() else None
+            self._active_ghost = ghost
+            if ghost is not None:
+                self.ghost_status_var.set(
+                    f"👻 Bóng ma: {ghost.wpm:.1f} WPM · {ghost.duration_ms / 1000:.2f}s"
+                )
+            elif self.ghost_enabled_var.get():
+                self.ghost_status_var.set("👻 Chưa có bóng ma cho bài này — hoàn thành để tạo PB")
+            else:
+                self.ghost_status_var.set("Bóng ma: Đang tắt")
             self.passage_title.set(f"Đoạn văn luyện tập · {body['title']} ({body['char_count']} ký tự)")
             self.target_text.configure(state="normal")
             self.target_text.delete("1.0", "end")
@@ -410,9 +559,13 @@ class PracticeView(tk.Frame):
             self.target_text.tag_remove("wrong", "1.0", "end")
             self.target_text.tag_add("pending", "1.0", "end-1c")
             self.target_text.configure(state="disabled")
-            self.metrics_var.set(f"Tạm tính: 0.0 WPM · 100.0% · 0/{self._typing.target_length}")
+            self.metrics_var.set(
+                format_initial_metrics(self._typing.target_words, self._typing.target_length),
+            )
             self.hint_var.set("Đang đếm ngược. Ô nhập sẽ tự mở khi có hiệu lệnh GO.")
             self._hint_label.configure(fg=get_palette().MUTED)
+            self._update_ghost_canvas(elapsed_seconds=0.0)
+            self.refresh_theme()
         elif event.command is ServerMessage.PRACTICE_COUNTDOWN:
             if not self._started and not self._finished:
                 seconds = int(body["seconds"])
@@ -428,7 +581,7 @@ class PracticeView(tk.Frame):
                 self._go_monotonic = now
                 self._deadline_monotonic = now + max(0, int(body["time_limit"]))
                 self.status_banner.set("GO! Bắt đầu gõ")
-                self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
+                self.hint_var.set("Đã mở khóa nhập liệu. Gõ tới từ cuối cùng và bấm Hoàn thành.")
                 self.refresh_theme()
                 self._sync_controls()
                 self.typing_input.focus_set()
@@ -467,26 +620,20 @@ class PracticeView(tk.Frame):
         )
         snap = self._typing.evaluate(raw_typed, elapsed_seconds=elapsed)
         self._apply_target_tags(snap)
+        self._player_correct_chars = snap.correct_chars
         self._can_finish = snap.can_finish
-        self.metrics_var.set(
-            f"Tạm tính: {snap.temp_wpm:.1f} WPM · {snap.temp_accuracy:.1f}%"
-            f" · {snap.typed_length}/{snap.target_length}"
-        )
+        self.metrics_var.set(format_typing_metrics(snap))
+        self._update_ghost_canvas(elapsed_seconds=elapsed)
         p = get_palette()
-        if snap.typed_length > snap.target_length:
-            self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
-            self._hint_label.configure(fg=p.MUTED)
-            self._set_message(
-                f"Đã nhập dư {snap.typed_length - snap.target_length} ký tự. Hãy xóa bớt trước khi Hoàn thành.",
-                ERROR,
-            )
-        elif snap.can_finish:
-            self.hint_var.set("Đã gõ đủ ký tự! Bấm nút Hoàn thành (hoặc Ctrl+Enter) để xem kết quả.")
-            self._hint_label.configure(fg=p.SUCCESS)
-            self._set_message("")
+        hint_text, is_ready, warning = describe_typing_feedback(
+            snap,
+            ready_hint="Đã sẵn sàng nộp bài! Bấm nút Hoàn thành (hoặc Ctrl+Enter) để xem kết quả.",
+        )
+        self.hint_var.set(hint_text)
+        self._hint_label.configure(fg=p.SUCCESS if is_ready else p.MUTED)
+        if warning:
+            self._set_message(warning, ERROR)
         else:
-            self.hint_var.set("Đã mở khóa nhập liệu. Gõ đủ ký tự và bấm Hoàn thành.")
-            self._hint_label.configure(fg=p.MUTED)
             self._set_message("")
         self._sync_controls()
 
@@ -494,8 +641,8 @@ class PracticeView(tk.Frame):
         self.target_text.configure(state="normal")
         for tag in ("correct", "wrong", "pending"):
             self.target_text.tag_remove(tag, "1.0", "end")
-        for index, status in enumerate(snap.statuses):
-            self.target_text.tag_add(status, f"1.0 + {index} chars", f"1.0 + {index + 1} chars")
+        for status, start, end in group_status_runs(snap.statuses):
+            self.target_text.tag_add(status, f"1.0 + {start} chars", f"1.0 + {end} chars")
         self.target_text.configure(state="disabled")
 
     def _submit_finish(self) -> None:
@@ -521,6 +668,38 @@ class PracticeView(tk.Frame):
 
         def on_finished(result: PracticeFinishResult) -> None:
             self._submitting_finish = False
+            self._player_correct_chars = result.correct_chars
+            self._target_char_count = result.total_chars
+            ghost_note = ""
+            if self._active_ghost is not None:
+                delta_s = (result.duration_ms - self._active_ghost.duration_ms) / 1000.0
+                if delta_s < 0:
+                    ghost_note = f" · 🏆 Vượt bóng ma {abs(delta_s):.2f}s"
+                elif delta_s == 0:
+                    ghost_note = " · 🤝 Hòa bóng ma"
+                else:
+                    ghost_note = f" · 👻 Sau bóng ma +{delta_s:.2f}s"
+            self._update_ghost_canvas(
+                elapsed_seconds=result.duration_ms / 1000.0,
+                completed=True,
+            )
+            for char, count in result.mistakes:
+                self._session_weak_keys[char] = self._session_weak_keys.get(char, 0) + count
+            if result.mistakes or self._session_weak_keys:
+                run_text = (
+                    "Sai lượt này: 0"
+                    if not result.mistakes
+                    else f"Sai lượt này: {format_char_mistakes(result.mistakes, limit=5)}"
+                )
+                session_sorted = sorted(
+                    self._session_weak_keys.items(),
+                    key=lambda item: (-item[1], item[0]),
+                )
+                self.weak_keys_var.set(
+                    f"{run_text}  ·  Hay sai nhất (phiên): {format_char_mistakes(session_sorted, limit=6)}",
+                )
+            else:
+                self.weak_keys_var.set("Lượt này gõ chuẩn 100% — chưa ghi nhận phím sai trong phiên!")
             note = (
                 "Đã lưu vào lịch sử luyện tập."
                 if result.saved
@@ -529,7 +708,10 @@ class PracticeView(tk.Frame):
             self._end_session(
                 status=f"Hoàn thành! {result.wpm:.2f} WPM · {result.accuracy:.2f}%",
                 color=SUCCESS,
-                hint=f"{result.correct_chars}/{result.total_chars} ký tự đúng · {result.duration_ms / 1000:.2f}s · {note}",
+                hint=(
+                    f"{result.correct_chars}/{result.total_chars} ký tự đúng · "
+                    f"{result.duration_ms / 1000:.2f}s{ghost_note} · {note}"
+                ),
             )
             self._set_message("Hoàn thành lượt luyện tập!", SUCCESS)
             if self._role is Role.PLAYER and result.saved:
@@ -555,11 +737,18 @@ class PracticeView(tk.Frame):
         self._submitting_finish = False
         self._can_finish = False
         self._typing = None
+        self._active_ghost = None
+        self._player_correct_chars = 0
+        self._target_char_count = 0
         self._go_monotonic = None
         self._deadline_monotonic = None
         self._banner_tone = "BLUE"
         self.timer_label.set("3s")
         self.status_banner.set("Đang chuẩn bị…")
+        self.ghost_status_var.set(
+            "👻 Bóng ma: Bật (đang chuẩn bị)" if self.ghost_enabled_var.get() else "Bóng ma: Đang tắt"
+        )
+        self._update_ghost_canvas(elapsed_seconds=0.0)
         self.refresh_theme()
         self.typing_input.configure(state="normal")
         self.typing_input.delete("1.0", "end")
@@ -590,6 +779,7 @@ class PracticeView(tk.Frame):
     def _sync_controls(self) -> None:
         active = self.is_active
         can_type = active and self._started and not self._submitting_finish
+        self.ghost_toggle.configure(state="disabled" if (self._busy or active) else "normal")
         self.difficulty_picker.configure(state="disabled" if (self._busy or active) else "readonly")
         self.start_button.configure(state="disabled" if (self._busy or active) else "normal")
         self.cancel_button.configure(state="normal" if (active and not self._busy and not self._submitting_finish) else "disabled")
@@ -621,10 +811,13 @@ class PracticeView(tk.Frame):
         self._timer_after_id = None
         if not self._started or self._finished or self._deadline_monotonic is None:
             return
-        remaining = max(0, math.ceil(self._deadline_monotonic - time.monotonic()))
+        now = time.monotonic()
+        remaining = max(0, math.ceil(self._deadline_monotonic - now))
         self.timer_label.set(f"{remaining}s")
+        if self._go_monotonic is not None and self._active_ghost is not None:
+            self._update_ghost_canvas(elapsed_seconds=max(0.0, now - self._go_monotonic))
         if remaining > 0:
-            self._timer_after_id = self.after(250, self._tick_timer)
+            self._timer_after_id = self.after(200, self._tick_timer)
 
     def _set_message(self, message: str, color: str = MUTED) -> None:
         self.message.set(message)
