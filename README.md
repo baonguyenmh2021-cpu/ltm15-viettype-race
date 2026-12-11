@@ -61,7 +61,15 @@ Hệ thống xây dựng theo mô hình **Client–Server** sử dụng **TCP So
 
 ---
 
-## 4. Kiến trúc thư mục tổng quan
+## 4. Kiến trúc hệ thống & Thư mục tổng quan
+
+```mermaid
+flowchart LR
+    C["Desktop Client (Tkinter, 4 Themes)"] <-->|"VTRP TCP 9012 / UDP 8012"| S["Server Single-Writer Coordinator"]
+    S <-->|"BackgroundWorkerPool & DbWriter"| DB[("PostgreSQL 18 + data/texts/")]
+    C --> Share["Gói dùng chung (common/ - NFC & VTRP)"]
+    S --> Share
+```
 
 ```text
 ltm15-viettype-race/

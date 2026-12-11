@@ -79,59 +79,127 @@ Hệ thống phục vụ **3 vai trò độc lập** được kiểm soát chặ
 
 ### 2.4. Sơ đồ trạng thái phiên & phòng đua
 
-```text
-[Trạng thái kết nối & phiên (ConnectionState / ActivityState)]
-  NEGOTIATING --(HELLO ok)--> CONNECTED --(LOGIN/REGISTER/GUEST)--> AUTHENTICATED (LOBBY)
-       |                                                                |  |  |
-       |<---(QUIT / Socket close / Timeout 30s)-------------------------+  |  +--[ADMIN]---> ADMIN_DASHBOARD
-                                                                           |
-                                                   +--(PRACTICE_START)-----+--(CREATE/JOIN)--> IN_ROOM
-                                                   v                                             |
-                                              IN_PRACTICE <----(LEAVE / Kết thúc)----------------+
+```mermaid
+stateDiagram-v2
+    [*] --> NEGOTIATING: Mở kết nối TCP
+    NEGOTIATING --> CONNECTED: HELLO (version 1.0)
+    CONNECTED --> LOBBY: LOGIN / REGISTER / GUEST
+    LOBBY --> IN_ROOM: CREATE / JOIN
+    IN_ROOM --> LOBBY: LEAVE / Kết thúc phòng
+    LOBBY --> IN_PRACTICE: PRACTICE_START
+    IN_PRACTICE --> LOBBY: PRACTICE_FINISH / CANCEL / TIMEOUT
+    LOBBY --> ADMIN_DASHBOARD: Tài khoản ADMIN
+    LOBBY --> [*]: QUIT / Mất kết nối / Timeout 30s
+    IN_ROOM --> [*]: QUIT / Mất kết nối
+    IN_PRACTICE --> [*]: QUIT / Mất kết nối
+```
 
-[Vòng đời phòng đua (RoomState)]
-  WAITING --(Tất cả READY hoặc hết 30s với >= 2 người)--> COUNTDOWN (3..2..1)
-     ^                                                          |
-     |                                            (Mất đủ người)| (Hết 3s -> GO)
-     +----(REPLAY)---- FINISHED <---(Mọi người COMPLETED/DNF)---+--> RACING (tối đa 180s)
-                                     hoặc quá giờ 180s
+```mermaid
+stateDiagram-v2
+    [*] --> WAITING: Tạo phòng (CREATE)
+    WAITING --> COUNTDOWN: Mọi người READY hoặc hết 30s chờ (>= 2 người)
+    COUNTDOWN --> RACING: Đếm ngược 3..2..1 xong
+    COUNTDOWN --> WAITING: Thiếu người (< 2) -> RACE_CANCELLED
+    RACING --> FINISHED: Tất cả COMPLETED/DNF hoặc quá giờ 180s
+    FINISHED --> WAITING: Chủ phòng bấm REPLAY
 ```
 
 ### 2.5. Ba kịch bản trao đổi điển hình (Sequence Scenarios)
 *(Khi xuất Word, có thể chèn kèm các sơ đồ `WF-01..WF-25` trong `docs/06-workflows/Diagrams/`.)*
 
 #### Kịch bản 1: Luồng chuẩn (Happy Path) — Tìm Server, Đăng nhập, Đua nhiều người và Lưu kết quả
-```text
-Client A (Host)                  Client B                      Server (Single-Writer)
-   |-- UDP DISCOVER ------------->|----------------------------->|
-   |<---------------------------- |-------------- UDP HERE ------|
-   |-- TCP HELLO {"version":"1.0"}|----------------------------->| -> OK
-   |-- LOGIN / GUEST ------------>|----------------------------->| -> OK (+ ONLINE_UPDATE)
-   |-- CREATE / JOIN ------------>|----------- JOIN ------------>| -> ROOM_UPDATE
-   |-- READY -------------------->|----------- READY ----------->| -> TEXT -> COUNTDOWN(3..1) -> GO
-   |-- PROGRESS (<=5/s) --------->|----------- PROGRESS -------->| (gom mỗi 200ms -> broadcast RACE)
-   |-- FINISH {"content": ...} -->|----------------------------->| -> OK {rank:1, wpm, acc}
-   |<-----------------------------|----------- FINISH ---------->| -> RESULT (+ SAVE_STATUS cho PLAYER)
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Client A (Host)
+    participant B as Client B
+    participant S as Server (Single-Writer)
+    participant DB as PostgreSQL (DbWriter)
+
+    A->>S: UDP DISCOVER (Port 8012)
+    B->>S: UDP DISCOVER (Port 8012)
+    S-->>A: UDP HERE (server_name, tcp_port)
+    S-->>B: UDP HERE (server_name, tcp_port)
+
+    A->>S: TCP HELLO + LOGIN / GUEST
+    S-->>A: OK + ONLINE_UPDATE
+    B->>S: TCP HELLO + LOGIN / GUEST
+    S-->>B: OK + ONLINE_UPDATE
+
+    A->>S: CREATE (room_name, capacity, difficulty)
+    S-->>A: OK (ROOM_UPDATE)
+    B->>S: JOIN (room_id)
+    S-->>A: ROOM_UPDATE (2 người)
+    S-->>B: ROOM_UPDATE (2 người)
+
+    A->>S: READY
+    B->>S: READY
+    S-->>A: TEXT + COUNTDOWN (3..2..1) + GO
+    S-->>B: TEXT + COUNTDOWN (3..2..1) + GO
+
+    loop Trong khi RACING (giới hạn <= 5 gói/giây)
+        A->>S: PROGRESS (correct_chars)
+        B->>S: PROGRESS (correct_chars)
+        S-->>A: RACE snapshot (gom mỗi 200ms)
+        S-->>B: RACE snapshot (gom mỗi 200ms)
+    end
+
+    A->>S: FINISH (content)
+    S-->>A: OK (rank 1, wpm, accuracy, mistakes)
+    B->>S: FINISH (content)
+    S-->>B: OK (rank 2, wpm, accuracy, mistakes)
+    S-->>A: RESULT (Bảng xếp hạng)
+    S-->>B: RESULT (Bảng xếp hạng)
+    S->>DB: RacePersistenceJob (Lưu giao dịch)
+    DB-->>S: Thành công
+    S-->>A: SAVE_STATUS (SAVED)
 ```
 
 #### Kịch bản 2: Kịch bản lỗi — Gửi sai trạng thái, dữ liệu hỏng hoặc nộp thiếu điều kiện
-```text
-Client (xấu / sai trình tự)                              Server (ReceiveWorker + Coordinator)
-   |-- FINISH (khi đang COUNTDOWN, chưa có GO) ---------->| AuthorizationService chặn -> ERR|3 (INVALID_STATE)
-   |-- FINISH {"content": "chỉ vài từ"} ----------------->| ScoringEngine kiểm tra -> ERR|306 (INVALID_FINISH_LENGTH)
-   |                                                      | (Client nhận handle_finish_rejected -> mở lại ô gõ)
-   |-- <bytes UTF-8 hỏng / frame > 16KB / lệnh lạ> ------>| ReceiveWorker bắt lỗi -> ghi log, gửi ERR|001/002/005/006
-   |                                                      | và đóng riêng kết nối vi phạm (Server vẫn chạy bình thường)
+```mermaid
+sequenceDiagram
+    participant C as Client (Sai trình tự / Dữ liệu hỏng)
+    participant S as Server (ReceiveWorker + Coordinator)
+
+    rect rgba(239, 68, 68, 0.10)
+        Note over C,S: 1. Gửi lệnh sai trạng thái
+        C->>S: FINISH khi đang COUNTDOWN (chưa có GO)
+        S-->>C: ERR | 003 (INVALID_STATE)
+    end
+
+    rect rgba(245, 158, 11, 0.12)
+        Note over C,S: 2. Nộp bài thiếu từ / dư từ / quá ngắn
+        C->>S: FINISH ("chỉ vài từ")
+        S-->>C: ERR | 306 (INVALID_FINISH_LENGTH)
+        Note right of C: Client gọi handle_finish_rejected() mở lại ô gõ
+    end
+
+    rect rgba(59, 130, 246, 0.10)
+        Note over C,S: 3. Dữ liệu vi phạm giao thức (UTF-8 hỏng, frame > 16KB, lệnh lạ)
+        C->>S: Frame lỗi / vượt giới hạn
+        S-->>C: ERR | 001 / 002 / 005 / 006
+        S--xC: Đóng riêng kết nối vi phạm (Server vẫn chạy bình thường)
+    end
 ```
 
 #### Kịch bản 3: Kịch bản mất kết nối giữa chừng — Chuyển trạng thái `DNF` và dọn phiên đúng một lần
-```text
-Client A                         Client B                      Server (Coordinator + Heartbeat)
-   |-- (Đang RACING)              |-- (Đóng app / Rớt mạng) --X->| ReceiveWorker đọc EOF b"" hoặc Heartbeat quá 30s
-   |                              |                              | ApplicationCoordinator dọn phiên B đúng 1 lần:
-   |                              |                              |   - Đánh dấu B là DNF (PARTICIPANT_DNF)
-   |<-- RACE (cập nhật B = DNF) --|                              |   - Nếu A cũng xong -> kết thúc trận, phát RESULT
-   |-- FINISH ------------------->|                              | -> RESULT (A: COMPLETED #1, B: DNF) -> Trận kết thúc an toàn
+```mermaid
+sequenceDiagram
+    participant A as Client A
+    participant B as Client B
+    participant S as Server (Coordinator + Heartbeat)
+
+    Note over A,S: Cả hai đang trong trận RACING
+    B--xS: Đóng app / Rớt mạng (EOF hoặc Heartbeat quá 30s)
+    activate S
+    Note right of S: Coordinator dọn phiên B đúng 1 lần
+    S->>S: Đánh dấu B = DNF (PARTICIPANT_DNF)
+    S-->>A: RACE snapshot (cập nhật B = DNF)
+    deactivate S
+
+    A->>S: FINISH (hoàn thành bài gõ)
+    S-->>A: OK (rank 1)
+    S-->>A: RESULT (A COMPLETED #1, B DNF) -> Trận kết thúc an toàn
 ```
 
 ---
@@ -145,6 +213,14 @@ Hệ thống tách làm 3 gói rõ ràng:
 - `common/`: Hợp đồng dùng chung tuyệt đối giữa Server, Client và bộ test (`commands.py`, `constants.py`, `enums.py`, `error_codes.py`, `models.py`, `protocol.py`, `validators.py`, `text_utils.py`).
 - `server/`: Ứng dụng máy chủ chịu trách nhiệm duy nhất về trạng thái phòng, đồng hồ đếm thời gian, chấm điểm, phân quyền và lưu trữ PostgreSQL.
 - `client/`: Ứng dụng giao diện Desktop `Tkinter` tách biệt luồng UI chính và luồng I/O mạng.
+
+```mermaid
+flowchart LR
+    C["Desktop Client (client/)"] <-->|"VTRP qua TCP 9012 / UDP 8012"| S["Server Single-Writer (server/)"]
+    C --> COM["Hợp đồng chung (common/)"]
+    S --> COM
+    S <-->|"Async Worker / DbWriter"| DB[("PostgreSQL 18 + data/texts/")]
+```
 
 ### 3.2. Mô hình Server và lý do lựa chọn (Single-Writer Coordinator + Threading Queue)
 Thay vì dùng khóa phân tán (`Lock`) chằng chịt trên từng đối tượng Room/Race/Session dễ gây deadlock khi nhiều luồng worker truy cập chéo lúc người chơi vào/ra phòng và kết thúc trận đồng thời, Server sử dụng **mô hình Single-Writer Coordinator**:

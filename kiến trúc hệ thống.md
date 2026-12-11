@@ -8,47 +8,56 @@ Tài liệu này mô tả chi tiết **kiến trúc kỹ thuật tổng thể**,
 
 **VietType Race** là ứng dụng đua gõ phím tiếng Việt nhiều người chơi theo thời gian thực qua mạng LAN / VPN (Tailscale), thiết kế theo mô hình **Client–Server tập trung** nhằm đảm bảo tính công bằng, nhất quán trạng thái phòng đua và khả năng chịu tải khi nhiều Client gửi tiến độ đồng thời.
 
-```text
-+-------------------------------------------------------------------+
-|                        DESKTOP CLIENTS (Tkinter)                  |
-|  [UI Main Thread]  <-->  [ClientSession + RequestTracker]         |
-|       |                        |                  |               |
-|  [ProgressLimiter]       [SendWorker]      [ReceiveWorker]        |
-|  (<= 5 msg/sec)                |                  |               |
-|                                +--------+---------+               |
-|  [UDPDiscoveryClient] -----------------+|                         |
-+----------------------------------------||-------------------------+
-                 UDP Broadcast (8012)    || TCP Socket (9012, UTF-8 line frames)
-                 DISCOVER / HERE         || COMMAND|{"req_id":..., ...}\n
-+----------------------------------------vv-------------------------+
-|                             SERVER                                |
-|  [UDPDiscoveryServer]    [TCPServer + ConnectionManager]          |
-|                                |                  ^               |
-|                         [ReceiveWorker]     [SendWorker]          |
-|                                |                  |               |
-|                         [EventAdmission]          |               |
-|                         (FIFO Thread-safe)        |               |
-|                                |                  |               |
-|                                v                  |               |
-|                    +------------------------+     |               |
-|                    | ApplicationCoordinator | ----+               |
-|                    |   (Single-Writer)      |   [EventPublisher]  |
-|                    +------------------------+  (Slow-client drop) |
-|                       |        |        |                         |
-|         +-------------+        |        +-------------+           |
-|         v                      v                      v           |
-|  [Business Services]   [BackgroundWorkerPool]     [DbWriter]      |
-|  Lobby / Room / Race   (Auth, Profile, Admin)   (Sequential DB    |
-|  Practice / Progress                             persistence)     |
-|  Scoring / Sessions           |                      |            |
-|                               +----------+-----------+            |
-|                                          v                        |
-|                            [AccountRepository / RaceRepository]   |
-+------------------------------------------|------------------------+
-                                           v
-                     +------------------------------------+
-                     | PostgreSQL 18 (Docker) + data/texts |
-                     +------------------------------------+
+```mermaid
+flowchart TB
+    subgraph Clients["DESKTOP CLIENTS (Tkinter UI)"]
+        UI["UI Main Thread (4 Chủ đề màu, Views)"]
+        PL["ProgressLimiter (Tối đa 5 gói/giây)"]
+        CS["ClientSession + RequestTracker"]
+        CW["SendWorker / ReceiveWorker / UDPDiscoveryClient"]
+        UI --> PL --> CS
+        UI <--> CS
+        CS <--> CW
+    end
+
+    subgraph ServerNet["TẦNG MẠNG SERVER"]
+        UDP["UDPDiscoveryServer (UDP 8012)"]
+        TCP["TCPServer + ConnectionManager (TCP 9012)"]
+        RW["ReceiveWorker"]
+        SW["SendWorker"]
+        TCP --> RW
+        SW --> TCP
+    end
+
+    subgraph ServerCore["ĐIỀU PHỐI & NGHIỆP VỤ (Single-Writer)"]
+        EA["EventAdmission (Hàng đợi FIFO)"]
+        Coord["ApplicationCoordinator (1 Luồng Duy Nhất)"]
+        Biz["Business Services (Lobby, Room, Race, Practice, Progress, Scoring)"]
+        EP["EventPublisher (Cô lập Client chậm)"]
+        EA --> Coord
+        Coord <--> Biz
+        Coord --> EP
+    end
+
+    subgraph AsyncLayer["TÁC VỤ NỀN & LƯU TRỮ BỀN VỮNG"]
+        WP["BackgroundWorkerPool (Auth, Query, Ghost)"]
+        DW["DbWriter (Lưu tuần tự)"]
+        Repo["AccountRepository / RaceRepository"]
+        DB[("PostgreSQL 18 + data/texts")]
+        WP --> Repo
+        DW --> Repo
+        Repo <--> DB
+    end
+
+    CW -- "UDP DISCOVER / HERE" --> UDP
+    CW -- "TCP UTF-8 VTRP" --> RW
+    SW -- "TCP OK / ERR / Broadcast" --> CW
+    RW --> EA
+    EP --> SW
+    Coord -- "Gửi Async Job" --> WP
+    WP -- "WORKER_COMPLETED" --> EA
+    Coord -- "Lưu Race / Solo" --> DW
+    DW -- "PERSISTENCE_COMPLETED" --> EA
 ```
 
 ### Nguyên tắc kiến trúc cốt lõi
@@ -131,6 +140,33 @@ Tài liệu này mô tả chi tiết **kiến trúc kỹ thuật tổng thể**,
    - Nếu cần truy vấn/ghi PostgreSQL hoặc băm `PBKDF2` (`REGISTER`, `LOGIN`, `UPDATE_PROFILE`, `GET_LEADERBOARD`, `ADD_TEXT`, hoặc `PRACTICE_START` khi bật `with_ghost` cho `PLAYER`): đẩy sang `BackgroundWorkerPool`; khi worker xong, callback đưa sự kiện hoàn tất trở lại `EventAdmission` để `ApplicationCoordinator` cập nhật session và gửi `OK`/`ERR` cho Client.
 5. Khi trận đua hoặc bài luyện tập kết thúc: `RaceEngine` / `PracticeEngine` chốt kết quả và gửi `RacePersistenceJob` / `PracticePersistenceJob` sang `DbWriter` để lưu giao dịch nguyên tử (all-or-nothing) vào PostgreSQL, sau đó broadcast `SAVE_STATUS` (`SAVING` -> `SAVED` / `FAILED`).
 
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Client as Client (Send/Receive)
+    participant RW as ReceiveWorker
+    participant EA as EventAdmission
+    participant Coord as ApplicationCoordinator
+    participant WP as BackgroundWorkerPool / DbWriter
+    participant EP as EventPublisher
+
+    Client->>RW: Frame VTRP (COMMAND | JSON)
+    RW->>EA: Đẩy ApplicationEvent vào FIFO
+    EA->>Coord: Xử lý tuần tự trên 1 luồng
+    Coord->>Coord: AuthorizationService + CommandDispatcher
+
+    alt Thao tác nhanh trên RAM (READY, PROGRESS, CHAT...)
+        Coord->>EP: Cập nhật trạng thái & phát OK / Broadcast
+        EP->>Client: Gửi phản hồi / Broadcast
+    else Cần DB / PBKDF2 / Ghost (LOGIN, LEADERBOARD, PRACTICE_START...)
+        Coord->>WP: Submit Job bất đồng bộ (không chặn Coordinator)
+        WP-->>EA: Đẩy WORKER_COMPLETED vào FIFO
+        EA->>Coord: Xử lý kết quả worker
+        Coord->>EP: Phát OK / ERR & dữ liệu kèm theo
+        EP->>Client: Gửi phản hồi về Client
+    end
+```
+
 ---
 
 ## 4. Kiến trúc Client & Giao diện Desktop (Tkinter)
@@ -156,6 +192,16 @@ Client chạy giao diện `Tkinter` trên **Main UI Thread** và tách toàn b�
   - `race_canvas.py`: Vẽ đường đua trực quan cập nhật tiến độ các xe/người chơi theo gói `RACE` từ Server (tự co gọn `compact` khi `>= 4` người, giới hạn chiều cao kèm thanh cuộn khi `5–8` người, hỗ trợ làn xe Ghost nét đứt màu tím và tự đổi màu theo theme hiện hành).
   - `view.py` & `result_view.py`: Đồng hồ đếm ngược, bố cục `grid` cố định chiều cao `typing_input`, thanh cuộn dọc cho `target_text`/`typing_input`, vùng gõ highlight 3 tag (`correct`, `wrong`, `pending`), bảng kết quả chung cuộc hiển thị ký tự hay sai lượt chơi và nút `Chơi lại` (`REPLAY`).
 - **Practice (`client/features/practice/`)**: Màn hình luyện tập đơn theo độ khó, đường đua 2 làn thu gọn kèm **Đua với bóng ma (*Ghost Racer*)** từ kỷ lục cá nhân (DB `solo_results` hoặc RAM cache cho Guest/offline-DB), cộng dồn **thống kê phím hay gõ sai theo phiên** và lịch sử luyện tập cá nhân.
+
+```mermaid
+flowchart LR
+    Input["Gõ phím (Telex/VNI/NFD)"] --> NFC["Chuẩn hóa Unicode NFC"]
+    NFC --> Align["Ghép từ DP (_align_word_sequences + _align_word)"]
+    Align --> Live["Client - Highlight 3 tag + WPM/Acc tạm tính"]
+    Live --> Rate["ProgressLimiter (<= 5/s) -> PROGRESS -> RACE (200ms)"]
+    Align --> Finish["Server - ScoringEngine + extract_char_mistakes"]
+    Finish --> Out["Kết quả chính thức + Thống kê phím sai + Ghost PB"]
+```
 - **Chat & Online (`client/features/chat/`)**: Danh sách người chơi trực tuyến, **Kênh chat chung (`CHAT_GLOBAL` / `GLOBAL_MESSAGE`)** ghim sẵn mặc định cùng **Chat riêng 1-1 (`CHAT_PRIVATE`)** và bộ đếm tin chưa đọc (`(X mới)`).
 - **Profile & Ranking (`client/features/profile/`, `client/features/ranking/`)**: Hồ sơ & đổi mật khẩu; Bảng xếp hạng tuần (`leaderboard_view.py`), Lịch sử thi đấu (`history_view.py`), Kỷ lục cá nhân (`records_view.py`), Thống kê hiệu suất (`performance_view.py`).
 - **Admin Portal (`client/features/admin/`)**: 3 tab quản trị dành riêng cho `ADMIN`:
