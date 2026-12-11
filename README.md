@@ -285,10 +285,10 @@ Sau khi `TcpTestSucceeded : True`, mở Client (`.\.venv\Scripts\python.exe -m c
 
 ## 9. Quy trình Git Workflow & Trạng thái dự án
 
-- `main`: Nhánh gốc ổn định sau khi hợp nhất đầy đủ 6 PR từ `develop`.
+- `main`: Nhánh gốc ổn định — đã hợp nhất đầy đủ 6 PR từ `develop` và **PR `#8` (`57713e7`)** bao gồm toàn bộ các nâng cấp sau tích hợp (`feat/word-aligned-typing`, `feat/global-chat`, `feat/weak-keys-and-ghost`). Thành viên chỉ cần chạy `git checkout main` và `git pull origin main` để lấy bản mới nhất.
 - `develop`: Nhánh tích hợp chính của 5 nhánh thành viên (`feature_branch_Nguyen`, `Hang`, `Huyen`, `My`, `Trang`).
-- Các nhánh tính năng bổ sung mới:
-  - `feat/word-aligned-typing`: Nâng cấp so khớp gõ phím tiếng Việt neo theo từ & công thức Accuracy công bằng.
-  - `feat/global-chat`: Bổ sung Kênh chat chung (`CHAT_GLOBAL` / `GLOBAL_MESSAGE`) kèm thông báo tin chưa đọc *(bao gồm các nâng cấp UI đa chủ đề và word-aligned typing)*.
-  - `feat/weak-keys-and-ghost`: Bổ sung **Thống kê phím hay gõ sai** (`extract_char_mistakes`), **Đua với bóng ma (*Ghost Racer*)** trong Luyện tập cá nhân, **ghép từ DP chống thiếu/dư dấu cách giữa từ**, và **tối ưu đường đua `RaceCanvas` + khung nhập liệu cho phòng 4–8 người**.
-- **Quy định**: Không commit `.env`, `.venv/`, `.vscode/`, `__pycache__/`, `data/texts/*.txt`, `data/ui_theme.json`; mọi thay đổi giao thức/lõi phải vượt qua toàn bộ bộ test trước khi merge.
+- Các nhánh tính năng bổ sung đã phát triển & hợp nhất vào `main`:
+  - `feat/word-aligned-typing` (`1ea484a`): Nâng cấp so khớp gõ phím tiếng Việt neo theo từ & công thức Accuracy công bằng.
+  - `feat/global-chat` (`741673f`): Bổ sung Kênh chat chung (`CHAT_GLOBAL` / `GLOBAL_MESSAGE`) kèm thông báo tin chưa đọc, hoàn thiện tài liệu Tailscale/mô phỏng mạng và bản nháp báo cáo.
+  - `feat/weak-keys-and-ghost` (`c08ca2a` → PR `#8` `57713e7`): Bổ sung **Thống kê phím hay gõ sai** (`extract_char_mistakes`), **Đua với bóng ma (*Ghost Racer*)** trong Luyện tập cá nhân, **ghép từ DP chống thiếu/dư dấu cách giữa từ**, và **tối ưu đường đua `RaceCanvas` + khung nhập liệu cho phòng 4–8 người**.
+- **Quy định**: Không commit `.env`, `.venv/`, `.vscode/`, `__pycache__/`, `data/texts/*.txt`, `data/ui_theme.json`; mọi thay đổi giao thức/lõi phải vượt qua toàn bộ bộ test trước khi merge; nhóm tự điền `%` đóng góp và khai báo AI trong `bao_cao_nhap.md` khi xuất báo cáo PDF.

@@ -3,7 +3,8 @@
 > **Hướng dẫn sử dụng bản nháp này khi xuất sang Word / PDF (`Nhom15_DoAn.pdf`):**
 > - Theo quy định Mục 7.1 đề bài gốc ([`docs/00-original-brief/DanhMucDeTai_DoAn_LTMang_HK1_2026-2027.pdf`](docs/00-original-brief/DanhMucDeTai_DoAn_LTMang_HK1_2026-2027.pdf), trang 45), báo cáo dạng văn bản có độ dài **không quá 25 trang (không kể Phụ lục)**.
 > - Các hình minh họa kiến trúc, ERD và luồng xử lý đều đã có sẵn file `.png` độ phân giải cao trong `docs/` — chỉ cần chèn trực tiếp vào các vị trí `[Chèn hình ...]` khi biên tập Word để tối ưu số trang (~22–24 trang).
-> - Ở phần Phụ lục có đánh dấu `[Nhóm tự điền ...]` cho **% đóng góp từng thành viên** và **mã commit cuối** để nhóm thống nhất điền số liệu thật trước khi nộp.
+> - Ở phần Phụ lục có đánh dấu `[Nhóm tự điền ...]` cho **% đóng góp từng thành viên** và khai báo công cụ AI; các thông số mã nguồn, test và hash commit (`57713e7` trên `main`) đã được cập nhật sẵn theo hiện trạng kho GitHub.
+> - **Gợi ý phân chia biên tập Word/PDF trong nhóm 5 người:** **Nguyên** rà Mục 2 & 3.2 (VTRP, Single-Writer); **Hằng** rà Mục 3.3 & 4.2 mục 1–3 (DB, NFC, DP ghép từ, chấm điểm); **Huyền** rà Mục 4.1 & 4.2 mục 4 (Profile, Solo Practice, Ghost Racer, thống kê phím sai); **My** rà Mục 4.1 Chat & Mục 6 (Thực nghiệm mạng, chạy thêm 2–3 máy Tailscale nếu cần); **Trang** rà Mục 4.1 Admin/Hiệu suất, Mục 5 (Kiểm thử) & căn lề tổng thể giữ `<= 25` trang.
 
 ---
 
@@ -32,7 +33,7 @@ Hệ thống phục vụ **3 vai trò độc lập** được kiểm soát chặ
 
 ## 2. Đặc tả giao thức VTRP v1.0 (VietType Race Protocol)
 
-*(Tham chiếu gốc: [`docs/03-protocol/LTM15_VTRP_Protocol_Specification_v1.0.docx`](docs/03-protocol/LTM15_VTRP_Protocol_Specification_v1.0.docx), đã cập nhật bổ sung `CHAT_GLOBAL` / `GLOBAL_MESSAGE` theo mã nguồn hiện tại trong `common/commands.py` và `common/error_codes.py`.)*
+*(Tham chiếu gốc: [`docs/03-protocol/LTM15_VTRP_Protocol_Specification_v1.0.docx`](docs/03-protocol/LTM15_VTRP_Protocol_Specification_v1.0.docx), đã cập nhật bổ sung `CHAT_GLOBAL` / `GLOBAL_MESSAGE`, tùy chọn `with_ghost` ở `PRACTICE_START`, và trường `"mistakes"` ở phản hồi `FINISH` / `PRACTICE_FINISH` theo mã nguồn hiện tại trong `common/commands.py`, `common/validators.py` và `common/error_codes.py` — giữ nguyên 43 lệnh Client, 23 ServerMessage, 58 ErrorCode.)*
 
 ### 2.1. Lựa chọn tầng giao vận, cổng sử dụng và cách đóng khung
 - **TCP (cổng mặc định `9012`):** Chịu trách nhiệm cho toàn bộ luồng xác thực, quản lý phòng, đồng bộ tiến độ/nộp bài, chat và quản trị. Chọn TCP vì các thông điệp điều khiển, trạng thái sẵn sàng, nội dung đoạn văn tiếng Việt và kết quả về đích yêu cầu **tin cậy, đúng thứ tự và không mất dữ liệu**.
@@ -173,7 +174,7 @@ Thay vì dùng khóa phân tán (`Lock`) chằng chịt trên từng đối tư�
 - **Kết nối, Xác thực & An toàn phiên (`connection/`, `auth/`, `server/business/auth/`):** UDP `DISCOVER/HERE` có retry 3 lần; bắt lỗi `ConnectionRefusedError`, `ConnectionResetError`, `TimeoutError`, `OSError` hiển thị thông báo tiếng Việt thân thiện; băm mật khẩu `hashlib.pbkdf2_hmac('sha256')` với salt `>= 16` byte.
 - **Sảnh chờ, Phòng đua & Phòng riêng (`lobby/`, `room/`):** Lọc danh sách phòng theo tên/độ khó, phân trang, tạo phòng `PUBLIC`/`PRIVATE` có mật khẩu, tự động chuyển quyền chủ phòng khi chủ phòng thoát, đếm ngược tự động sau `30s` hoặc khi mọi người `READY`.
 - **Chat trong phòng, Chat riêng & Chat chung (`chat/`, `server/runtime.py`):** Tích hợp `CHAT_ROOM`, `CHAT_PRIVATE` và nâng cấp mới `CHAT_GLOBAL` / `GLOBAL_MESSAGE` phát qua `Audience.PARTICIPANTS`. Giao diện `OnlineChatView` ghim sẵn kênh chat chung mặc định ngay đầu cột trái kèm bộ đếm tin chưa đọc `(X mới)` cho cả kênh chung lẫn từng người chơi.
-- **Hồ sơ, Luyện tập đơn, Bảng xếp hạng & Cổng Admin (`profile/`, `practice/`, `ranking/`, `admin/`):** Đầy đủ quản lý hồ sơ, Solo Practice, Bảng xếp hạng tuần, Kỷ lục, Lịch sử, Biểu đồ hiệu suất `PerformanceView` (Canvas), và Admin Portal 3 tab.
+- **Hồ sơ, Luyện tập đơn (kèm Ghost Racer & Phím sai), Bảng xếp hạng & Cổng Admin (`profile/`, `practice/`, `ranking/`, `admin/`):** Đầy đủ quản lý hồ sơ; Luyện tập đơn hiển thị đường đua 2 làn **Ghost Racer**, tích lũy **thống kê phím hay gõ sai theo phiên**, Bảng xếp hạng tuần, Kỷ lục, Lịch sử, Biểu đồ hiệu suất `PerformanceView` (Canvas), đường đua `RaceCanvas` tự co gọn/cuộn cho `4–8` người + `ResultView` báo ký tự sai sau trận, và Admin Portal 3 tab.
 
 ### 4.2. Giải pháp cho các "điểm khó" kỹ thuật của đề tài LTM15
 1. **Kiểm soát băng thông đồng bộ tiến độ (`ProgressLimiter` + `ProgressService` + 200ms batch):**
@@ -195,9 +196,9 @@ Thay vì dùng khóa phân tán (`Lock`) chằng chịt trên từng đối tư�
 ## 5. Kiểm thử và Kết quả
 
 Hệ thống áp dụng kiểm thử tự động bằng `unittest` bao phủ toàn bộ 8 tầng kỹ thuật:
-- **Tổng hợp kết quả chạy thực tế sau bản cập nhật cuối cùng trên nhánh `feat/weak-keys-and-ghost`:**
-  - **Unit Tests (`tests/unit/` — 45 tệp):** **501/501 ca Đạt (OK)** trong `44.065s` (`0` lỗi, `0` failure).
-  - **Integration Tests (`tests/integration/` — 12 tệp nối socket TCP/UDP loopback thật):** **93 ca** (`81` ca không phụ thuộc PostgreSQL **Đạt 100%** trong `65.972s`, `12` ca kết nối DB thật trong `test_server_runtime.py` tự động `skip` khi không đặt biến môi trường `LTM15_TEST_POSTGRES_DSN`).
+- **Tổng hợp kết quả chạy thực tế trên nhánh `main` (sau khi hợp nhất PR `#8` — `57713e7`):**
+  - **Unit Tests (`tests/unit/` — 45 tệp):** **501/501 ca Đạt (OK)** (`0` lỗi, `0` failure).
+  - **Integration Tests (`tests/integration/` — 12 tệp nối socket TCP/UDP loopback thật):** **93 ca** (`81` ca không phụ thuộc PostgreSQL **Đạt 100%**, `12` ca kết nối DB thật trong `test_server_runtime.py` tự động `skip` khi không đặt biến môi trường `LTM15_TEST_POSTGRES_DSN`).
 
 ### Bảng các nhóm ca kiểm thử trọng tâm (rút trích tiêu biểu)
 
@@ -325,10 +326,10 @@ Trong tương lai, hệ thống có thể mở rộng thêm việc lưu trữ th
 | **Huyền** | `feature_branch_Huyen` (`#4`) | Nghiệp vụ & DB cho Hồ sơ cá nhân (`GET/UPDATE_PROFILE`, `CHANGE_PASSWORD`) và Chế độ Luyện tập đơn (`PracticeEngine`, `solo_results`), giao diện `ProfileView` & `PracticeView`, test `test_practice_engine.py` & `test_practice_flow.py` | `[Điền %]` |
 | **My** | `feature_branch_My` (`#5`) | Danh sách trực tuyến & Chat thời gian thực (`LIST_ONLINE`, `ONLINE_UPDATE`, `CHAT_ROOM`, `CHAT_PRIVATE`, `OnlineChatView`), bộ thực nghiệm mạng `experiments/` (TCP RTT, UDP Loss, Progress Sync), test chat & thực nghiệm | `[Điền %]` |
 | **Trang** | `feature_branch_Trang` (`#6`) | Cổng quản trị Admin (quản lý văn bản versioning + SHA-256, khóa/mở tài khoản, thống kê hệ thống) và Thống kê Hiệu suất người chơi (`GET_PERFORMANCE`, `PerformanceView`), `AdminView`, test admin & hiệu suất | `[Điền %]` |
-| *Nâng cấp chung sau tích hợp* | `main` → `feat/word-aligned-typing` → `feat/global-chat` → `feat/weak-keys-and-ghost` | Giao diện 4 theme (`theme.py`), ghép từ DP chống thiếu/dư dấu cách (`text_utils.py`), Chat chung (`CHAT_GLOBAL`), Thống kê phím sai, Ghost Racer & tối ưu `RaceCanvas` 4–8 người | *(Tổng 100%)* |
+| *Nâng cấp chung sau tích hợp (đã merge vào `main` tại `57713e7`)* | `feat/word-aligned-typing` → `feat/global-chat` → `feat/weak-keys-and-ghost` (PR `#8`) | Giao diện 4 theme (`theme.py`), ghép từ DP chống thiếu/dư dấu cách (`text_utils.py`), Chat chung (`CHAT_GLOBAL`), Thống kê phím sai, Ghost Racer & tối ưu `RaceCanvas` 4–8 người | *(Tổng 100%)* |
 
 ### Phụ lục B. Thông tin mã nguồn Git & Khai báo sử dụng công cụ AI
 - **Kho lưu trữ GitHub:** `https://github.com/baonguyenmh2021-cpu/ltm15-viettype-race`
-- **Các nhánh chính:** `main`, `develop`, `feat/word-aligned-typing` (`1ea484a`), `feat/global-chat` (`741673f`), `feat/weak-keys-and-ghost` (`433a65d`). *(Cập nhật mã commit cuối cùng khi chốt merge vào `main`: `[Điền hash commit cuối]`.)*
+- **Các nhánh chính:** `main` (đã merge PR `#8` tại **`57713e7`**), `develop`, `feat/word-aligned-typing` (`1ea484a`), `feat/global-chat` (`741673f`), `feat/weak-keys-and-ghost` (`c08ca2a`). *(Nếu có chỉnh sửa bổ sung sau khi điền `%` đóng góp, cập nhật thêm mã commit mới nhất trước khi xuất PDF.)*
 - **Khai báo sử dụng AI (theo quy định mục 5 & 7.1 đề bài):**
   - `[Nhóm ghi rõ các công cụ AI đã sử dụng trong quá trình làm bài (ví dụ: hỗ trợ sinh test case, rà soát cấu trúc tài liệu, cải tiến giao diện Tkinter, tối ưu thuật toán so khớp từ), đồng thời khẳng định mọi thành viên đã đọc hiểu, kiểm thử và có thể giải thích/chỉnh sửa trực tiếp phần mã mình phụ trách khi bảo vệ vấn đáp.]`

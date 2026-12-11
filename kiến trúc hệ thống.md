@@ -128,7 +128,7 @@ Tài liệu này mô tả chi tiết **kiến trúc kỹ thuật tổng thể**,
 3. `AuthorizationService` kiểm tra trạng thái kết nối (`CONNECTED` / `AUTHENTICATED`), trạng thái hoạt động (`LOBBY` / `IN_ROOM` / `IN_PRACTICE` / `ADMIN_DASHBOARD`) và vai trò (`GUEST` / `PLAYER` / `ADMIN`).
 4. `CommandDispatcher` gọi handler tương ứng trong `ServerRuntime`:
    - Nếu là thao tác nhanh trên RAM (tạo phòng, `READY`, `PROGRESS`, `CHAT_ROOM`, `CHAT_PRIVATE`, `CHAT_GLOBAL`, ...): cập nhật trực tiếp business service và phát broadcast (`Audience.ROOM`, `Audience.UNICAST`, `Audience.PARTICIPANTS`) qua `EventPublisher`.
-   - Nếu cần truy vấn/ghi PostgreSQL hoặc băm `PBKDF2` (`REGISTER`, `LOGIN`, `UPDATE_PROFILE`, `GET_LEADERBOARD`, `ADD_TEXT`, ...): đẩy sang `BackgroundWorkerPool`; khi worker xong, callback đưa sự kiện hoàn tất trở lại `EventAdmission` để `ApplicationCoordinator` cập nhật session và gửi `OK`/`ERR` cho Client.
+   - Nếu cần truy vấn/ghi PostgreSQL hoặc băm `PBKDF2` (`REGISTER`, `LOGIN`, `UPDATE_PROFILE`, `GET_LEADERBOARD`, `ADD_TEXT`, hoặc `PRACTICE_START` khi bật `with_ghost` cho `PLAYER`): đẩy sang `BackgroundWorkerPool`; khi worker xong, callback đưa sự kiện hoàn tất trở lại `EventAdmission` để `ApplicationCoordinator` cập nhật session và gửi `OK`/`ERR` cho Client.
 5. Khi trận đua hoặc bài luyện tập kết thúc: `RaceEngine` / `PracticeEngine` chốt kết quả và gửi `RacePersistenceJob` / `PracticePersistenceJob` sang `DbWriter` để lưu giao dịch nguyên tử (all-or-nothing) vào PostgreSQL, sau đó broadcast `SAVE_STATUS` (`SAVING` -> `SAVED` / `FAILED`).
 
 ---
@@ -208,8 +208,8 @@ ltm15-viettype-race/
 │   ├── error_codes.py                            # Bảng 58 mã lỗi chuẩn ErrorCode (001..705) và DraftErrorCode
 │   ├── models.py                                 # DTO dữ liệu dùng chung (RoomMember, RaceSnapshot, v.v.)
 │   ├── protocol.py                               # Encoder/Decoder bản tin VTRP, kiểm tra strict JSON và wire format
-│   ├── text_utils.py                             # Chuẩn hóa NFC, so khớp neo theo từ + căn chỉnh ký tự và điều kiện nộp bài
-│   └── validators.py                             # Kiểm tra hợp lệ payload theo từng lệnh ClientCommand
+│   ├── text_utils.py                             # Chuẩn hóa NFC, ghép từ DP chống thiếu/dư dấu cách, căn chỉnh ký tự & trích xuất ký tự sai
+│   └── validators.py                             # Kiểm tra hợp lệ payload theo từng ClientCommand (gồm `BOOLEAN` & `with_ghost`)
 │
 ├── server/                                       # Mã nguồn phía Máy chủ
 │   ├── __init__.py
@@ -436,14 +436,14 @@ Dự án gồm **5 thành viên**, mỗi thành viên làm việc trên nhánh `
   - **Giao diện Client**: `client/features/admin/` (`controller.py`, `view.py` với 3 tab Văn bản thi đấu / Tài khoản / Thống kê hệ thống), `client/features/ranking/performance_view.py` (tab *Hiệu suất* trên Sidebar), phân nhánh giao diện đăng nhập Admin trong `client/features/connection/view.py` và `client/features/auth/view.py`.
   - **Kiểm thử**: `tests/unit/test_admin_and_performance.py`, `tests/integration/test_admin_and_performance_flow.py`.
 
-### 7.6. Các nâng cấp chung sau tích hợp (`main` → `feat/word-aligned-typing` → `feat/global-chat` → `feat/weak-keys-and-ghost`)
+### 7.6. Các nâng cấp chung sau tích hợp (Đã hợp nhất hoàn chỉnh vào `main` tại PR `#8` — `57713e7`)
 - **Giao diện đa chủ đề (4 theme màu live)** (`main`, commit `d1dc947`): Thiết kế live theme engine trong `client/ui/theme.py` + kết nối toàn bộ 16 file giao diện, lưu cấu hình `data/ui_theme.json`, bổ sung `tests/unit/test_ui_theme.py`.
 - **So khớp gõ phím neo theo ranh giới từ & công thức Accuracy công bằng** (`feat/word-aligned-typing`, commit `1ea484a`): Nâng cấp `common/text_utils.py`, `typing_engine.py`, `scoring_engine.py`, `race/view.py`, `practice/view.py`, `tests/unit/test_scoring_and_progress.py`, `test_race_view.py`, `test_practice_engine.py` và `tests/integration/test_race_lifecycle.py`.
 - **Kênh chat chung (`CHAT_GLOBAL` / `GLOBAL_MESSAGE`) & Tài liệu đồ án** (`feat/global-chat`, commit `8ab58d3`, `8bacc9d`, `741673f`): Bổ sung lệnh giao thức VTRP, broadcast `Audience.PARTICIPANTS`, UI `OnlineChatView` ghim sẵn kênh chung + badge tin chưa đọc, cập nhật `README.md` (Tailscale, `--loss` & mô phỏng mạng) và soạn `bao_cao_nhap.md`.
-- **Thống kê phím hay sai, Ghost Racer, Ghép từ DP & Tối ưu UI 4–8 người** (`feat/weak-keys-and-ghost`, commit `433a65d` trở đi):
-  - *Thống kê ký tự sai (`extract_char_mistakes`)*: Chạy tại `common/text_utils.py` sau khi nộp bài (`ScoringEngine.calculate`), trả `"mistakes"` trong `PRACTICE_FINISH`/`FINISH`, hiển thị trong `PracticeView` (cộng dồn phiên) và `RaceView`/`ResultView` mà không làm thay đổi số lượng lệnh VTRP hay schema DB.
-  - *Ghost Racer*: Thêm tùy chọn `with_ghost` trong `common/validators.py` (`PRACTICE_START`), truy vấn bất đồng bộ kỷ lục từ bảng `solo_results` hiện có qua `BackgroundWorkerPool` (`RaceRepository.get_best_solo_ghosts`) kèm cache RAM cho Guest/offline-DB trong `server/runtime.py`, chọn ưu tiên bài đã có kỷ lục (`TextProvider.select_for_practice`), và hiển thị đường đua 2 làn trên `RaceCanvas` trong `PracticeView`.
-  - *Ghép từ DP & Bố cục `4–8` người*: Mở rộng `_align_word_sequences` xử lý thiếu/dư 1 khoảng trắng (`merge_target`/`split_typed`), tự động thu gọn `RaceCanvas` từ `>= 4` người + thanh cuộn cho `5–8` người, cố định chiều cao `typing_input` bằng `grid` + scrollbar trên `RaceView` và `PracticeView`.
+- **Thống kê phím hay sai, Ghost Racer, Ghép từ DP & Tối ưu UI 4–8 người** (`feat/weak-keys-and-ghost`, commits `433a65d`, `c08ca2a` → PR `#8` `57713e7` trên `main`):
+  - *Thống kê ký tự sai (`extract_char_mistakes`)*: Chạy tại `common/text_utils.py` sau khi nộp bài (`ScoringEngine.calculate`), trả `"mistakes"` trong `PRACTICE_FINISH`/`FINISH`, hiển thị trong `PracticeView` (cộng dồn phiên) và `RaceView`/`ResultView` mà không làm thay đổi số lượng lệnh VTRP (`43/23`, `58` mã lỗi) hay schema DB.
+  - *Ghost Racer*: Thêm tùy chọn `with_ghost` trong `common/validators.py` (`PRACTICE_START`), truy vấn bất đồng bộ kỷ lục từ bảng `solo_results` hiện có (`JOIN typing_text_versions JOIN typing_texts WHERE tt.status = 'ACTIVE'`) qua `BackgroundWorkerPool` (`RaceRepository.get_best_solo_ghosts`) kèm cache RAM cho Guest/offline-DB trong `server/runtime.py`, chọn ưu tiên bài đã có kỷ lục (`TextProvider.select_for_practice`), và hiển thị đường đua 2 làn trên `RaceCanvas` trong `PracticeView`.
+  - *Ghép từ DP & Bố cục `4–8` người*: Mở rộng `_align_word_sequences` xử lý thiếu/dư 1 khoảng trắng (`merge_target`/`split_typed`), tự động thu gọn `RaceCanvas` từ `>= 4` người + thanh cuộn dọc khi `> 4` người (`_MAX_VISIBLE_HEIGHT = 148`), cố định chiều cao `typing_input` bằng `grid minsize` + scrollbar dọc trên `RaceView` và `PracticeView`.
 
 ---
 
@@ -453,3 +453,15 @@ Hệ thống tích hợp sẵn 3 bài đo kiểm tự động chạy qua `python
 1. **`tcp_rtt_benchmark.py`**: Đo độ trễ khứ hồi (RTT `min`, `mean`, `p95`, `max`) và thông lượng (`req/s`) với số Client đồng thời tăng dần (`1`, `2`, `4` clients; `15` requests/client).
 2. **`udp_loss_experiment.py`**: Mô phỏng Server rơi gói UDP (`loss = 0%, 25%, 50%`) và kiểm chứng cơ chế retry phía `UDPDiscoveryClient` giúp duy trì tỷ lệ tìm thấy Server ở mức cao cùng thời gian khám phá trung bình tương ứng.
 3. **`progress_sync_benchmark.py`**: Đo lường hiệu quả gộp snapshot `RACE` mỗi `200ms` so với gửi `100ms`, kiểm chứng giới hạn băng thông và độ trễ lan truyền cập nhật tiến độ đến các Client trong phòng.
+
+---
+
+## 9. Trạng thái Đồng bộ cho Nhóm & Viết Báo cáo (`main`)
+
+- **Nhánh làm việc chuẩn:** Toàn bộ mã nguồn mới nhất đã được hợp nhất về nhánh **`main`** (`57713e7`, PR `#8`). Mọi thành viên trong nhóm chỉ cần đồng bộ `git checkout main && git pull origin main` trước khi chạy demo hoặc chụp ảnh minh họa.
+- **Số liệu kiểm chứng mới nhất trên `main`:**
+  - `.\.venv\Scripts\python.exe -m unittest discover -s tests/unit` → **501/501 tests passed (`OK`)** (`45` tệp).
+  - `.\.venv\Scripts\python.exe -m unittest discover -s tests/integration` → **93 tests run (`81` ca không phụ thuộc PostgreSQL passed; `12` ca PostgreSQL trong `test_server_runtime.py` tự skip nếu chưa đặt `LTM15_TEST_POSTGRES_DSN`)**.
+- **Tài liệu dùng chung để viết báo cáo (`<= 25 trang` PDF):**
+  - Bản nháp chữ sẵn cấu trúc: [`bao_cao_nhap.md`](bao_cao_nhap.md) (có ghi rõ vị trí cần chèn ảnh sơ đồ từ `docs/` và bảng phân công ở Phụ lục A/B).
+  - Kho sơ đồ độ phân giải cao (PNG/SVG): `docs/02-use-cases/UML_Traceability/`, `docs/04-architecture/Diagrams/`, `docs/05-database/ERD/`, `docs/06-workflows/Diagrams/`.
