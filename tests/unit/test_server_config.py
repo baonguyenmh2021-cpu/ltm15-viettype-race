@@ -259,6 +259,41 @@ class TestServerConfig(unittest.TestCase):
             ]
         )
 
+    # CFG11 - SQLite default vs Postgres and memory-only modes
+
+    def test_persistence_mode_flags(self):
+        diag_cfg = parse_server_args(["--port", "19015"])
+        self.assertIsNone(diag_cfg.sqlite_path)
+        self.assertFalse(diag_cfg.postgres_accounts)
+        self.assertFalse(diag_cfg.sessions_enabled)
+
+        default_cfg = parse_server_args(["--port", "19015", "--enable-guest"])
+        self.assertEqual(default_cfg.sqlite_path, "data/db/viettype.db")
+        self.assertFalse(default_cfg.postgres_accounts)
+        self.assertTrue(default_cfg.sessions_enabled)
+
+        sqlite_only = parse_server_args(["--port", "19015", "--sqlite-accounts"])
+        self.assertEqual(sqlite_only.sqlite_path, "data/db/viettype.db")
+        self.assertFalse(sqlite_only.enable_guest)
+        self.assertTrue(sqlite_only.sessions_enabled)
+
+        pg_cfg = parse_server_args(["--port", "19015", "--postgres-accounts"])
+        self.assertTrue(pg_cfg.postgres_accounts)
+        self.assertIsNone(pg_cfg.sqlite_path)
+
+        mem_cfg = parse_server_args(["--port", "19015", "--enable-guest", "--no-db"])
+        self.assertIsNone(mem_cfg.sqlite_path)
+        self.assertTrue(mem_cfg.sessions_enabled)
+
+        custom_sqlite = parse_server_args([
+            "--port", "19015", "--enable-guest", "--sqlite-db", "tmp/custom.db",
+        ])
+        self.assertEqual(custom_sqlite.sqlite_path, "tmp/custom.db")
+
+        self.assert_invalid_args(["--port", "19015", "--postgres-accounts", "--no-db"])
+        self.assert_invalid_args(["--port", "19015", "--postgres-accounts", "--sqlite-accounts"])
+        self.assert_invalid_args(["--port", "19015", "--sqlite-accounts", "--no-db"])
+
 
 if __name__ == "__main__":
 

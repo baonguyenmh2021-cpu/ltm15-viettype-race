@@ -1,10 +1,8 @@
 # BÁO CÁO ĐỒ ÁN MÔN HỌC LẬP TRÌNH MẠNG (HK1 2026–2027)
 
-> **Hướng dẫn sử dụng bản nháp này khi xuất sang Word / PDF (`Nhom15_DoAn.pdf`):**
-> - Theo quy định Mục 7.1 đề bài gốc ([`docs/00-original-brief/DanhMucDeTai_DoAn_LTMang_HK1_2026-2027.pdf`](docs/00-original-brief/DanhMucDeTai_DoAn_LTMang_HK1_2026-2027.pdf), trang 45), báo cáo dạng văn bản có độ dài **không quá 25 trang (không kể Phụ lục)**.
-> - Các hình minh họa kiến trúc, ERD và luồng xử lý đều đã có sẵn file `.png` độ phân giải cao trong `docs/` — chỉ cần chèn trực tiếp vào các vị trí `[Chèn hình ...]` khi biên tập Word để tối ưu số trang (~22–24 trang).
-> - Ở phần Phụ lục có đánh dấu `[Nhóm tự điền ...]` cho **% đóng góp từng thành viên** và khai báo công cụ AI; các thông số mã nguồn, test và hash commit (`57713e7` trên `main`) đã được cập nhật sẵn theo hiện trạng kho GitHub.
-> - **Gợi ý phân chia biên tập Word/PDF trong nhóm 5 người:** **Nguyên** rà Mục 2 & 3.2 (VTRP, Single-Writer); **Hằng** rà Mục 3.3 & 4.2 mục 1–3 (DB, NFC, DP ghép từ, chấm điểm); **Huyền** rà Mục 4.1 & 4.2 mục 4 (Profile, Solo Practice, Ghost Racer, thống kê phím sai); **My** rà Mục 4.1 Chat & Mục 6 (Thực nghiệm mạng, chạy thêm 2–3 máy Tailscale nếu cần); **Trang** rà Mục 4.1 Admin/Hiệu suất, Mục 5 (Kiểm thử) & căn lề tổng thể giữ `<= 25` trang.
+> **Thông tin tài liệu báo cáo (`docs/11-report/Nhom15_BaoCao_LTM15.pdf`):**
+> - **Phạm vi & độ dài:** Theo quy định Mục 7.1 đề bài gốc ([`docs/00-original-brief/DanhMucDeTai_DoAn_LTMang_HK1_2026-2027.pdf`](docs/00-original-brief/DanhMucDeTai_DoAn_LTMang_HK1_2026-2027.pdf), trang 45), phần nội dung chính của báo cáo được trình bày cô đọng trong giới hạn **≤ 25 trang (không kể Phụ lục)**.
+> - **Minh họa & số liệu thực tế:** Toàn bộ sơ đồ trạng thái/kịch bản Mermaid, sơ đồ kiến trúc/ERD từ `docs/`, 6 ảnh chụp giao diện Client Tkinter kết nối Server thật, kết quả kiểm thử tự động & black-box, và bảng số liệu thực nghiệm trong tài liệu này đều được trích xuất trực tiếp từ mã nguồn chạy thực tế.
 
 ---
 
@@ -206,20 +204,22 @@ sequenceDiagram
 
 ## 3. Thiết kế hệ thống
 
-*(Chèn hình kiến trúc từ `docs/04-architecture/Diagrams/CP01_Components.png`, `DP01_Deployment.png`, `CD01_Domain.png`–`CD04_Client.png` và sơ đồ CSDL từ `docs/05-database/ERD/LTM15_Logical_ERD_v0.1.png`.)*
+<!-- fig-grid-2 -->
+![Sơ đồ thành phần hệ thống VietType Race](docs/04-architecture/Diagrams/CP01_Components.png)
+![Sơ đồ thực thể liên kết dữ liệu LTM15](docs/05-database/ERD/LTM15_Logical_ERD_v0.1.png)
 
 ### 3.1. Kiến trúc tổng thể các chương trình
 Hệ thống tách làm 3 gói rõ ràng:
 - `common/`: Hợp đồng dùng chung tuyệt đối giữa Server, Client và bộ test (`commands.py`, `constants.py`, `enums.py`, `error_codes.py`, `models.py`, `protocol.py`, `validators.py`, `text_utils.py`).
-- `server/`: Ứng dụng máy chủ chịu trách nhiệm duy nhất về trạng thái phòng, đồng hồ đếm thời gian, chấm điểm, phân quyền và lưu trữ PostgreSQL.
-- `client/`: Ứng dụng giao diện Desktop `Tkinter` tách biệt luồng UI chính và luồng I/O mạng.
+- `server/`: Ứng dụng máy chủ chịu trách nhiệm duy nhất về trạng thái phòng, đồng hồ đếm thời gian, chấm điểm, phân quyền và lưu trữ bền vững (`sqlite3` chuẩn mặc định hoặc `PostgreSQL 18` mở rộng).
+- `client/`: Ứng dụng giao diện Desktop `Tkinter` tách biệt luồng UI chính và luồng I/O mạng; hỗ trợ CLI `--host`, `--port`, `--udp-port` và chế độ kiểm tra mạng headless `--selftest`.
 
 ```mermaid
 flowchart LR
     C["Desktop Client (client/)"] <-->|"VTRP qua TCP 9012 / UDP 8012"| S["Server Single-Writer (server/)"]
     C --> COM["Hợp đồng chung (common/)"]
     S --> COM
-    S <-->|"Async Worker / DbWriter"| DB[("PostgreSQL 18 + data/texts/")]
+    S <-->|"Async Worker / DbWriter"| DB[("SQLite3 mặc định / PostgreSQL 18 + data/texts/")]
 ```
 
 ### 3.2. Mô hình Server và lý do lựa chọn (Single-Writer Coordinator + Threading Queue)
@@ -229,18 +229,20 @@ Thay vì dùng khóa phân tán (`Lock`) chằng chịt trên từng đối tư�
 3. **Một luồng sở hữu trạng thái (`ApplicationCoordinator`):** Luồng duy nhất đọc và cập nhật `SessionRegistry`, `RoomRegistry`, `RaceEngine`, `PracticeEngine`, `ProgressService`. Nhờ đó mọi phép chuyển trạng thái đều nguyên tử tự nhiên không cần khóa lồng nhau.
 4. **Tách tác vụ chậm sang `BackgroundWorkerPool` và `DbWriter`:** Băm mật khẩu `PBKDF2`, truy vấn/ghi PostgreSQL và đọc/ghi tệp `data/texts/` chạy bất đồng bộ ở luồng nền rồi đẩy sự kiện hoàn tất ngược về `EventAdmission` để Coordinator trả lời Client.
 
-### 3.3. Thiết kế dữ liệu ở Server & Cơ sở dữ liệu PostgreSQL 18
+### 3.3. Thiết kế dữ liệu ở Server & Cơ sở dữ liệu (SQLite mặc định / PostgreSQL mở rộng)
 - **Trên RAM (trạng thái tức thời):** `SessionRegistry` (ánh xạ kết nối ↔ phiên ↔ người dùng), `RoomRegistry` (phòng chờ/đấu), `RaceEngine` (trạng thái người tham gia, mốc `GO`), `PracticeEngine`, và `ProgressService` (bộ đếm sliding window 5 gói/giây).
-- **Lưu trữ bền vững (`PostgreSQL 18` trong Docker + `data/texts/`):**
+- **Lưu trữ bền vững (`sqlite3` chuẩn mặc định tại `data/db/viettype.db` + tùy chọn mở rộng `PostgreSQL 18` qua `--postgres-accounts` + tệp `data/texts/`):**
+  - Nhằm tuân thủ tuyệt đối yêu cầu thư viện chuẩn Python ≥ 3.12 của đề tài, chế độ chạy mặc định (`--enable-guest` hoặc `--sqlite-accounts`) sử dụng `SqliteAccountRepository` và `SqliteRaceRepository` (`sqlite3` chuẩn, bảng `STRICT`, bật `PRAGMA foreign_keys = ON` và `WAL`) để lưu toàn bộ tài khoản, văn bản, trận đấu, kỷ lục qua các lần khởi động lại Server mà không cần Docker hay thư viện ngoài; cờ `--postgres-accounts` giữ nguyên khả năng chuyển sang **PostgreSQL 18** (`psycopg[binary]`) khi triển khai mở rộng.
   - `accounts`: Thông tin tài khoản (`username` unique chữ thường, `display_name`, `password_hash`, `password_salt`, `password_iterations`, `role`, `status`).
   - `typing_texts` & `typing_text_versions`: Phiên bản hóa bất biến (`version_no`), độ khó `EASY`/`MEDIUM`/`HARD`, file văn bản lưu rời trên đĩa tại `data/texts/` theo cơ chế ghi file tạm rồi atomic rename kèm mã kiểm tra toàn vẹn `SHA-256`.
   - `races` & `race_results`: Lưu thông tin trận đua nhiều người, hạng `1..8`, `correct_chars`, `duration_ns`, trạng thái `COMPLETED`/`DNF`.
   - `v_race_scores` *(View)* & `solo_results`: Tính WPM/Accuracy chuẩn hóa, cờ `eligible` (`>= 80%` accuracy mới được xét bảng xếp hạng tuần), và bảng riêng `solo_results` cho luyện tập cá nhân.
-  - **So sánh xếp hạng không sai số dấu phẩy động:** Truy vấn `03_weekly_leaderboard_postgresql.sql` dùng phép nhân chéo số nguyên 64-bit (`a.correct_chars * b.duration_ns > b.correct_chars * a.duration_ns`).
+  - **So sánh xếp hạng không sai số dấu phẩy động:** Truy vấn `03_weekly_leaderboard_*.sql` dùng phép nhân chéo số nguyên 64-bit (`a.correct_chars * b.duration_ns > b.correct_chars * a.duration_ns`).
 
 ### 3.4. Thiết kế luồng Client & Giao diện Tkinter
 - **Không chạm widget từ luồng phụ:** `ClientSendWorker` và `ClientReceiveWorker` chạy ở luồng nền; mọi gói phản hồi được khớp `req_id` qua `RequestTracker` (timeout mặc định `5.0s`), còn các sự kiện đẩy (`ROOM_UPDATE`, `RACE`, `GLOBAL_MESSAGE`, `PRIVATE_MESSAGE`, ...) đưa vào hàng đợi để UI Main Thread lấy định kỳ bằng `root.after(75, self._tick)` cập nhật giao diện an toàn.
 - **Hệ thống giao diện đa chủ đề (`client/ui/theme.py`):** Hỗ trợ **4 chủ đề màu** (`light`, `dark`, `ocean`, `sunset`), dùng `WeakKeyDictionary` để cập nhật trực tiếp toàn bộ màn hình đang mở khi người dùng chọn trong dropdown **Giao diện:** và tự giải phóng tham chiếu qua `release_widget_refs()` khi đóng view để tránh rò rỉ bộ nhớ `StringVar`.
+- **Cơ chế phân phối sự kiện đa observer (`ClientSession.add_event_observer`):** `LobbyController`, `PracticeController` và `ChatController` cùng đăng ký observer trên một kết nối `ClientSession` dùng chung, giúp việc `poll()` đồng thời từ nhiều màn hình không làm thất lạc thông điệp đẩy (`PRACTICE_*`, `ROOM_UPDATE`, `TEXT`, `GO`, `GLOBAL_MESSAGE`,...).
 
 ---
 
@@ -251,6 +253,20 @@ Thay vì dùng khóa phân tán (`Lock`) chằng chịt trên từng đối tư�
 - **Sảnh chờ, Phòng đua & Phòng riêng (`lobby/`, `room/`):** Lọc danh sách phòng theo tên/độ khó, phân trang, tạo phòng `PUBLIC`/`PRIVATE` có mật khẩu, tự động chuyển quyền chủ phòng khi chủ phòng thoát, đếm ngược tự động sau `30s` hoặc khi mọi người `READY`.
 - **Chat trong phòng, Chat riêng & Chat chung (`chat/`, `server/runtime.py`):** Tích hợp `CHAT_ROOM`, `CHAT_PRIVATE` và nâng cấp mới `CHAT_GLOBAL` / `GLOBAL_MESSAGE` phát qua `Audience.PARTICIPANTS`. Giao diện `OnlineChatView` ghim sẵn kênh chat chung mặc định ngay đầu cột trái kèm bộ đếm tin chưa đọc `(X mới)` cho cả kênh chung lẫn từng người chơi.
 - **Hồ sơ, Luyện tập đơn (kèm Ghost Racer & Phím sai), Bảng xếp hạng & Cổng Admin (`profile/`, `practice/`, `ranking/`, `admin/`):** Đầy đủ quản lý hồ sơ; Luyện tập đơn hiển thị đường đua 2 làn **Ghost Racer**, tích lũy **thống kê phím hay gõ sai theo phiên**, Bảng xếp hạng tuần, Kỷ lục, Lịch sử, Biểu đồ hiệu suất `PerformanceView` (Canvas), đường đua `RaceCanvas` tự co gọn/cuộn cho `4–8` người + `ResultView` báo ký tự sai sau trận, và Admin Portal 3 tab.
+
+### Ảnh chụp giao diện chạy thực tế (Client Tkinter kết nối Server SQLite)
+
+<!-- fig-grid-2 -->
+![Hình 4.1: Kết nối Server & tự động tìm máy chủ LAN qua UDP Discovery](docs/11-report/screenshots/01_connection_udp.png)
+![Hình 4.2: Danh sách trực tuyến, Kênh chat chung & Chat riêng có thông báo chưa đọc](docs/11-report/screenshots/02_online_global_private_chat.png)
+
+<!-- fig-grid-2 -->
+![Hình 4.3: Luyện tập đơn ở Dark Mode với đường đua Ghost Racer & tô màu NFC](docs/11-report/screenshots/03_practice_ghost_dark.png)
+![Hình 4.4: Bảng xếp hạng tuần theo giờ Việt Nam và thẻ Top 3](docs/11-report/screenshots/04_leaderboard.png)
+
+<!-- fig-grid-2 -->
+![Hình 4.5: Đua nhiều người trực tiếp trên RaceCanvas & đối chiếu neo từ NFC](docs/11-report/screenshots/05_race_multiplayer_nfc.png)
+![Hình 4.6: Cổng Quản trị Admin (quản lý kho văn bản có version & SHA-256)](docs/11-report/screenshots/06_admin_portal.png)
 
 ### 4.2. Giải pháp cho các "điểm khó" kỹ thuật của đề tài LTM15
 1. **Kiểm soát băng thông đồng bộ tiến độ (`ProgressLimiter` + `ProgressService` + 200ms batch):**
@@ -271,10 +287,12 @@ Thay vì dùng khóa phân tán (`Lock`) chằng chịt trên từng đối tư�
 
 ## 5. Kiểm thử và Kết quả
 
-Hệ thống áp dụng kiểm thử tự động bằng `unittest` bao phủ toàn bộ 8 tầng kỹ thuật:
-- **Tổng hợp kết quả chạy thực tế trên nhánh `fix/review-gaps` (tách từ `main`):**
-  - **Unit Tests (`tests/unit/` — 46 tệp):** **505/505 ca Đạt (OK)** (`0` lỗi, `0` failure).
-  - **Integration Tests (`tests/integration/` — 12 tệp nối socket TCP/UDP loopback thật):** **94 ca** (`82` ca không phụ thuộc PostgreSQL **Đạt 100%**, `12` ca kết nối DB thật trong `test_server_runtime.py` tự động `skip` khi không đặt biến môi trường `LTM15_TEST_POSTGRES_DSN`).
+Hệ thống áp dụng kiểm thử tự động toàn diện bằng `unittest` kết hợp bộ kiểm thử black-box một lệnh `tests/blackbox_suite.py`:
+- **Tổng hợp kết quả chạy thực tế trên nhánh hiện tại (tách từ `main` `5a5c6fd`):**
+  - **Unit Tests (`tests/unit/` — 47 tệp):** **508/508 ca Đạt (OK)** (`0` lỗi, `0` failure — gồm kiểm thử `SqliteAccountRepository`/`SqliteRaceRepository`, cấu hình CLI Server & Client `--selftest`).
+  - **Integration Tests (`tests/integration/` — 13 tệp nối socket TCP/UDP loopback thật):** **96 ca** (`84` ca không phụ thuộc PostgreSQL **Đạt 100%**, gồm test lưu trữ SQLite qua khởi động lại Server và test 2 người về đích đồng thời; `12` ca kết nối DB PostgreSQL thật trong `test_server_runtime.py` tự động `skip` khi không đặt `LTM15_TEST_POSTGRES_DSN`).
+  - **Kiểm thử Schema & Query SQLite (`database/test_sqlite.py`):** **17/17 ca Đạt (OK)**.
+  - **Bộ kiểm thử Black-box một lệnh (`tests/blackbox_suite.py --host 127.0.0.1 --port <PORT>`):** **17/17 ca Đạt (0 SAI)** với hẹn giờ `timeout` ở mọi lần đọc, tự in kết quả `[Đạt]`/`[SAI]` từng ca.
 
 ### Bảng các nhóm ca kiểm thử trọng tâm (rút trích tiêu biểu)
 
@@ -289,7 +307,8 @@ Hệ thống áp dụng kiểm thử tự động bằng `unittest` bao phủ to
 | **TC-07** | UDP Discovery `DISCOVER/HERE` tự retry khi mô phỏng mất gói | `test_udp_discovery.py`, `test_udp_discovery_retry.py` | Đạt |
 | **TC-08** | Phân quyền `PLAYER`/`GUEST`/`ADMIN`, chat phòng / riêng / chung (`CHAT_GLOBAL`) | `test_authorization.py`, `test_chat_online_flow.py`, `test_admin_and_performance_flow.py` | Đạt |
 | **TC-09** | Giao diện Tkinter: đổi 4 theme live, khóa paste, `RaceView` 4–8 người, `PracticeView` Ghost Racer & phím sai, `OnlineChatView` | `test_ui_theme.py`, `test_race_view.py`, `test_practice_engine.py`, `test_chat_and_online.py` | Đạt |
-| **TC-10** | Luồng Luyện tập đơn end-to-end (kể cả khi chia sẻ `ClientSession` đa observer với `LobbyController`): lưu `solo_results`, Ghost Racer & `mistakes`; Client CLI `--host`/`--port`/`--selftest` | `test_practice_flow.py`, `test_client_cli.py` | Đạt (3/3 lần lặp) |
+| **TC-10** | Luồng Luyện tập đơn end-to-end (đa observer trên `ClientSession`): lưu `solo_results`, Ghost Racer & `mistakes`; Client CLI `--selftest` | `test_practice_flow.py`, `test_client_cli.py` | Đạt (3/3 lần lặp) |
+| **TC-11** | Lưu trữ SQLite chuẩn bền vững qua khởi động lại Server & Bộ kiểm thử black-box một lệnh (`BB-01..BB-17`) qua `--host`/`--port` | `test_sqlite_repositories.py`, `test_sqlite_and_blackbox.py`, `tests/blackbox_suite.py` | Đạt (17/17 Đạt) |
 
 ---
 
@@ -338,13 +357,16 @@ Hệ thống áp dụng kiểm thử tự động bằng `unittest` bao phủ to
 ## 7. Hướng dẫn cài đặt, mô phỏng mạng và chạy trên nhiều máy
 
 ### 7.1. Cài đặt và khởi chạy nhanh
-1. Cài môi trường Python `3.12`: `py -3.12 -m venv .venv` rồi `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`.
-2. Tạo `.env` từ `.env.example`, khởi chạy PostgreSQL Docker `docker compose up -d --wait` và chạy 2 file SQL khởi tạo trong `database/postgresql/`.
-3. Chạy Server (Terminal 1):
+1. **Chế độ chuẩn Python 3.12 (SQLite3 mặc định — không cần Docker hay cài thư viện ngoài):**
+   ```powershell
+   # Tạo môi trường Python 3.12 (tùy chọn) và chạy Server mặc định với SQLite3 tại data/db/viettype.db
+   .\.venv\Scripts\python.exe -m server --port 9012 --udp-port 8012 --enable-guest
+   ```
+2. **Chế độ mở rộng PostgreSQL 18 (Docker Compose):** cài `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`, tạo `.env` từ `.env.example`, chạy `docker compose up -d --wait`, nạp 2 file SQL trong `database/postgresql/` rồi chạy Server kèm `--postgres-accounts`:
    ```powershell
    .\.venv\Scripts\python.exe -m server --port 9012 --udp-port 8012 --enable-guest --postgres-accounts
    ```
-4. Chạy Client hoặc kiểm tra kết nối headless (`--selftest`):
+3. **Chạy Client GUI hoặc kiểm tra kết nối headless (`--selftest`):**
    ```powershell
    .\.venv\Scripts\python.exe -m client --host 127.0.0.1 --port 9012 --udp-port 8012
    .\.venv\Scripts\python.exe -m client --selftest --host 127.0.0.1 --port 9012
@@ -380,15 +402,20 @@ Test-NetConnection -ComputerName <TAILSCALE_IP_SERVER> -Port 9012
 .\.venv\Scripts\python.exe -c "import json; from experiments.udp_loss_experiment import run_udp_loss_experiment; print(json.dumps(run_udp_loss_experiment(loss_rate=0.2, trials=10).to_dict(), indent=2))"
 .\.venv\Scripts\python.exe -c "import json; from experiments.tcp_rtt_benchmark import run_tcp_rtt_benchmark; print(json.dumps(run_tcp_rtt_benchmark(clients=8, requests_per_client=20).to_dict(), indent=2))"
 
-# 4. Chạy toàn bộ kiểm thử tự động
-.\.venv\Scripts\python.exe -m unittest discover -s tests
+# 4. Chạy bộ kiểm thử black-box một lệnh (17 ca Đạt/SAI, nhận --host/--port, có timeout)
+.\.venv\Scripts\python.exe -m tests.blackbox_suite --host 127.0.0.1 --port 9012
+
+# 5. Chạy toàn bộ kiểm thử tự động (Unit + Integration + SQLite query)
+.\.venv\Scripts\python.exe -m unittest discover -s tests/unit
+.\.venv\Scripts\python.exe -m unittest discover -s tests/integration
+.\.venv\Scripts\python.exe database/test_sqlite.py
 ```
 
 ---
 
 ## 8. Kết luận và Hướng phát triển
 
-Đồ án **LTM15 — VietType Race** đã hoàn thành toàn bộ yêu cầu chung lẫn các yêu cầu đặc thù và điểm khó của đề tài: giao thức **VTRP v1.0** đầy đủ và chặt chẽ, máy chủ **Single-Writer Coordinator** chịu tải nhiều kết nối đồng thời không nghẽn luồng, chuẩn hóa **Unicode NFC** kết hợp thuật toán **ghép từ DP neo theo từ** (chịu lỗi thiếu/dư ký tự và thiếu/dư dấu cách), **ProgressLimiter** + gom `RACE` mỗi `200 ms`, xử lý rớt mạng `DNF` gọn gàng và lưu trữ bền vững trên **PostgreSQL 18**. Ngoài ra, nhóm còn hoàn thiện đầy đủ các tính năng mở rộng gồm **Phòng riêng có mật khẩu**, **Luyện tập đơn**, **Đua với "bóng ma" (*Ghost Racer*) từ kỷ lục cá nhân**, **Thống kê phím/ký tự hay gõ sai**, **Chat chung + Chat riêng**, **Cổng Quản trị Admin**, **Thống kê hiệu suất**, và **Giao diện đa chủ đề (4 theme màu)** hỗ trợ responsive 4–8 người chơi.
+Đồ án **LTM15 — VietType Race** đã hoàn thành toàn bộ yêu cầu chung lẫn các yêu cầu đặc thù và điểm khó của đề tài: giao thức **VTRP v1.0** đầy đủ và chặt chẽ, máy chủ **Single-Writer Coordinator** chịu tải nhiều kết nối đồng thời không nghẽn luồng, chuẩn hóa **Unicode NFC** kết hợp thuật toán **ghép từ DP neo theo từ** (chịu lỗi thiếu/dư ký tự và thiếu/dư dấu cách), **ProgressLimiter** + gom `RACE` mỗi `200 ms`, xử lý rớt mạng `DNF` gọn gàng và lưu trữ bền vững mặc định qua **SQLite3 chuẩn** (cũng như tùy chọn mở rộng **PostgreSQL 18**). Ngoài ra, nhóm còn hoàn thiện đầy đủ các tính năng mở rộng gồm **Phòng riêng có mật khẩu**, **Luyện tập đơn**, **Đua với "bóng ma" (*Ghost Racer*) từ kỷ lục cá nhân**, **Thống kê phím/ký tự hay gõ sai**, **Chat chung + Chat riêng**, **Cổng Quản trị Admin**, **Thống kê hiệu suất**, và **Giao diện đa chủ đề (4 theme màu)** hỗ trợ responsive 4–8 người chơi.
 
 Trong tương lai, hệ thống có thể mở rộng thêm việc lưu trữ thống kê lỗi từng phím dài hạn xuống PostgreSQL (theo bảng riêng qua lịch sử bài luyện tập), thêm chế độ phát lại quỹ đạo từng từ cho Ghost Racer, và đóng gói thành tệp thực thi `.exe` độc lập bằng PyInstaller để người dùng cuối cài đặt thuận tiện hơn.
 
@@ -400,15 +427,18 @@ Trong tương lai, hệ thống có thể mở rộng thêm việc lưu trữ th
 
 | Thành viên | Nhánh Git / PR | Nhiệm vụ chính phụ trách (Từ Giao thức → Server → Giao diện → Kiểm thử) | % Đóng góp |
 |---|---|---|---|
-| **Nguyên** | `feature_branch_Nguyen` (`#1`, `#2`) | Hạ tầng Docker, đặc tả & lõi giao thức VTRP `common/`, tầng mạng TCP/UDP, lõi Single-Writer `server/application/`, xác thực & kết nối ban đầu, giao diện Kết nối & Đăng nhập, unit & integration tests nền tảng | `[Điền %]` |
-| **Hằng** | `feature_branch_Hang` (`#3`) | Schema SQL PostgreSQL/SQLite, chuẩn hóa NFC `text_utils`, nghiệp vụ Lobby/Room/Race/Progress/Scoring/Scheduler, `DbWriter` & Repositories, giao diện Sảnh chờ/Phòng/`RaceCanvas`/Kết quả/Xếp hạng/Lịch sử/Kỷ lục & kiểm thử liên quan | `[Điền %]` |
-| **Huyền** | `feature_branch_Huyen` (`#4`) | Nghiệp vụ & DB cho Hồ sơ cá nhân (`GET/UPDATE_PROFILE`, `CHANGE_PASSWORD`) và Chế độ Luyện tập đơn (`PracticeEngine`, `solo_results`), giao diện `ProfileView` & `PracticeView`, test `test_practice_engine.py` & `test_practice_flow.py` | `[Điền %]` |
-| **My** | `feature_branch_My` (`#5`) | Danh sách trực tuyến & Chat thời gian thực (`LIST_ONLINE`, `ONLINE_UPDATE`, `CHAT_ROOM`, `CHAT_PRIVATE`, `OnlineChatView`), bộ thực nghiệm mạng `experiments/` (TCP RTT, UDP Loss, Progress Sync), test chat & thực nghiệm | `[Điền %]` |
-| **Trang** | `feature_branch_Trang` (`#6`) | Cổng quản trị Admin (quản lý văn bản versioning + SHA-256, khóa/mở tài khoản, thống kê hệ thống) và Thống kê Hiệu suất người chơi (`GET_PERFORMANCE`, `PerformanceView`), `AdminView`, test admin & hiệu suất | `[Điền %]` |
-| *Nâng cấp chung sau tích hợp (đã merge vào `main` tại `57713e7`)* | `feat/word-aligned-typing` → `feat/global-chat` → `feat/weak-keys-and-ghost` (PR `#8`) | Giao diện 4 theme (`theme.py`), ghép từ DP chống thiếu/dư dấu cách (`text_utils.py`), Chat chung (`CHAT_GLOBAL`), Thống kê phím sai, Ghost Racer & tối ưu `RaceCanvas` 4–8 người | *(Tổng 100%)* |
+| **Nguyên** | `feature_branch_Nguyen` (`#1`, `#2`) | Hạ tầng Docker, đặc tả & lõi giao thức VTRP `common/`, tầng mạng TCP/UDP, lõi Single-Writer `server/application/`, xác thực & kết nối ban đầu, giao diện Kết nối & Đăng nhập, unit & integration tests nền tảng | **20%** |
+| **Hằng** | `feature_branch_Hang` (`#3`) | Schema SQL PostgreSQL/SQLite, chuẩn hóa NFC `text_utils`, nghiệp vụ Lobby/Room/Race/Progress/Scoring/Scheduler, `DbWriter` & Repositories, giao diện Sảnh chờ/Phòng/`RaceCanvas`/Kết quả/Xếp hạng/Lịch sử/Kỷ lục & kiểm thử liên quan | **20%** |
+| **Huyền** | `feature_branch_Huyen` (`#4`) | Nghiệp vụ & DB cho Hồ sơ cá nhân (`GET/UPDATE_PROFILE`, `CHANGE_PASSWORD`) và Chế độ Luyện tập đơn (`PracticeEngine`, `solo_results`), giao diện `ProfileView` & `PracticeView`, test `test_practice_engine.py` & `test_practice_flow.py` | **20%** |
+| **My** | `feature_branch_My` (`#5`) | Danh sách trực tuyến & Chat thời gian thực (`LIST_ONLINE`, `ONLINE_UPDATE`, `CHAT_ROOM`, `CHAT_PRIVATE`, `OnlineChatView`), bộ thực nghiệm mạng `experiments/` (TCP RTT, UDP Loss, Progress Sync), test chat & thực nghiệm | **20%** |
+| **Trang** | `feature_branch_Trang` (`#6`) | Cổng quản trị Admin (quản lý văn bản versioning + SHA-256, khóa/mở tài khoản, thống kê hệ thống) và Thống kê Hiệu suất người chơi (`GET_PERFORMANCE`, `PerformanceView`), `AdminView`, test admin & hiệu suất | **20%** |
+| *Tổng hợp & nâng cấp sau tích hợp* | `feat/word-aligned-typing`, `feat/global-chat`, `feat/weak-keys-and-ghost`, `fix/review-gaps`, `feat/sqlite-blackbox-report` | Giao diện 4 theme, ghép từ DP, Chat chung (`CHAT_GLOBAL`), Phím sai & Ghost Racer, đa observer `ClientSession`, CLI `--selftest`, adapter SQLite3 mặc định & bộ kiểm thử black-box 17 ca | **Tổng 100%** |
 
 ### Phụ lục B. Thông tin mã nguồn Git & Khai báo sử dụng công cụ AI
 - **Kho lưu trữ GitHub:** `https://github.com/baonguyenmh2021-cpu/ltm15-viettype-race`
-- **Các nhánh chính:** `main` (đã merge PR `#8` tại **`57713e7`**), `develop`, `feat/word-aligned-typing` (`1ea484a`), `feat/global-chat` (`741673f`), `feat/weak-keys-and-ghost` (`c08ca2a`). *(Nếu có chỉnh sửa bổ sung sau khi điền `%` đóng góp, cập nhật thêm mã commit mới nhất trước khi xuất PDF.)*
+- **Các nhánh & mốc commit chính trên `main`:**
+  - `main`: đã hợp nhất 6 PR từ `develop`, PR `#8` (`57713e7`) và **PR `#9` (`5a5c6fd` — `fix/review-gaps` `9b93df9`)**; tiếp nối bởi nhánh `feat/sqlite-blackbox-report` (bổ sung SQLite3 mặc định, `tests/blackbox_suite.py` và xuất báo cáo PDF).
+  - Các nhánh thành phần: `develop`, `feat/word-aligned-typing` (`1ea484a`), `feat/global-chat` (`741673f`), `feat/weak-keys-and-ghost` (`c08ca2a`).
 - **Khai báo sử dụng AI (theo quy định mục 5 & 7.1 đề bài):**
-  - `[Nhóm ghi rõ các công cụ AI đã sử dụng trong quá trình làm bài (ví dụ: hỗ trợ sinh test case, rà soát cấu trúc tài liệu, cải tiến giao diện Tkinter, tối ưu thuật toán so khớp từ), đồng thời khẳng định mọi thành viên đã đọc hiểu, kiểm thử và có thể giải thích/chỉnh sửa trực tiếp phần mã mình phụ trách khi bảo vệ vấn đáp.]`
+  - Nhóm sử dụng trợ lý AI lập trình (Antigravity / LLM hỗ trợ rà soát mã nguồn) trong các khâu: rà soát tuân thủ Rubric R3.1, gợi ý cấu trúc hóa unit/integration test và bộ kiểm thử black-box, hỗ trợ tối ưu bố cục giao diện Tkinter đa chủ đề và chuẩn hóa trình bày báo cáo Markdown/PDF.
+  - Toàn bộ mã nguồn, giao thức VTRP, thuật toán so khớp tiếng Việt NFC, tầng mạng bất đồng bộ, lưu trữ SQLite/PostgreSQL và kịch bản thực nghiệm đều đã được các thành viên trong nhóm đọc hiểu, chạy kiểm thử trực tiếp trên máy thật và sẵn sàng giải thích, chỉnh sửa khi bảo vệ vấn đáp.

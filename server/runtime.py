@@ -61,6 +61,7 @@ from server.repositories.race_repository import (
     ChecksumMismatchError, FileStorageError, InvalidTextLengthError, RaceConstraintViolation,
     RaceRepository, RaceStoreUnavailable, TextVersionConflictError, vietnam_week_bounds,
 )
+from server.repositories.sqlite_repository import SqliteAccountRepository, SqliteRaceRepository
 
 LOGGER = logging.getLogger(__name__)
 
@@ -158,12 +159,21 @@ class ServerRuntime:
         self._producer_failed = Event()
         self._shutdown_requested = Event()
         self.ready = Event()
-        self._accounts = AccountRepository() if config.postgres_accounts else None
+        if config.postgres_accounts:
+            self._accounts = AccountRepository()
+        elif config.sqlite_path is not None:
+            self._accounts = SqliteAccountRepository(db_path=config.sqlite_path)
+        else:
+            self._accounts = None
         self._custom_text_provider = text_provider is not None
-        self._race_repo = (
-            race_repository if race_repository is not None
-            else (RaceRepository() if config.postgres_accounts else None)
-        )
+        if race_repository is not None:
+            self._race_repo = race_repository
+        elif config.postgres_accounts:
+            self._race_repo = RaceRepository()
+        elif config.sqlite_path is not None:
+            self._race_repo = SqliteRaceRepository(db_path=config.sqlite_path)
+        else:
+            self._race_repo = None
         self._db_writer = (
             DbWriter(self._admission, self._save_persistence_job)
             if self._race_repo is not None else None
@@ -2141,7 +2151,7 @@ class ServerRuntime:
             try:
                 self._accounts.initialize()
             except (AccountStoreUnavailable, AccountConstraintViolation):
-                LOGGER.error("Could not initialize PostgreSQL accounts. Check connection settings and schema.")
+                LOGGER.error("Could not initialize account database. Check connection settings and schema.")
                 raise
         if self._race_repo is not None:
             try:
@@ -2151,7 +2161,7 @@ class ServerRuntime:
                     if passages:
                         self._texts = TextProvider(passages)
             except (RaceStoreUnavailable, RaceConstraintViolation):
-                LOGGER.error("Could not initialize PostgreSQL texts and race tables.")
+                LOGGER.error("Could not initialize race and typing text tables.")
                 raise
         if self._db_writer is not None:
             self._db_writer.start()

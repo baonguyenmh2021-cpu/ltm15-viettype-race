@@ -2,9 +2,9 @@
 
 Ứng dụng **đua gõ phím tiếng Việt nhiều người chơi qua mạng LAN / VPN (Tailscale)** — Đồ án môn **Lập trình mạng (LTM15)**.
 
-Hệ thống xây dựng theo mô hình **Client–Server** sử dụng **TCP Socket** (giao thức tự định nghĩa **VTRP v1.0**) kết hợp **UDP Broadcast** để tự động tìm kiếm máy chủ trong mạng LAN, đồng bộ tiến độ thời gian thực qua **Single-Writer Coordinator** và lưu trữ dữ liệu bằng **PostgreSQL 18** (chạy qua Docker Compose).
+Hệ thống xây dựng theo mô hình **Client–Server** sử dụng **TCP Socket** (giao thức tự định nghĩa **VTRP v1.0**) kết hợp **UDP Broadcast** để tự động tìm kiếm máy chủ trong mạng LAN, đồng bộ tiến độ thời gian thực qua **Single-Writer Coordinator** và lưu trữ bền vững mặc định bằng **SQLite3** (100% thư viện chuẩn Python ≥ 3.12, kèm tùy chọn mở rộng **PostgreSQL 18** qua Docker Compose).
 
-> Tài liệu chi tiết về thiết kế tổng thể, luồng xử lý đa luồng, giao thức VTRP, **kiến trúc thư mục chi tiết** và **bảng phân công công việc của 5 thành viên** được trình bày tại: **[kiến trúc hệ thống.md](kiến%20trúc%20hệ%20thống.md)**. Bản nháp báo cáo đồ án chuẩn cấu trúc nộp PDF xem tại: **[bao_cao_nhap.md](bao_cao_nhap.md)**.
+> Tài liệu chi tiết về thiết kế tổng thể, luồng xử lý đa luồng, giao thức VTRP, **kiến trúc thư mục chi tiết** và **bảng phân công công việc của 5 thành viên** được trình bày tại: **[kiến trúc hệ thống.md](kiến%20trúc%20hệ%20thống.md)**. Báo cáo đồ án đầy đủ xem tại **[bao_cao_nhap.md](bao_cao_nhap.md)** và bản PDF xuất sẵn tại **[Nhom15_BaoCao_LTM15.pdf](docs/11-report/Nhom15_BaoCao_LTM15.pdf)**.
 
 ---
 
@@ -55,8 +55,8 @@ Hệ thống xây dựng theo mô hình **Client–Server** sử dụng **TCP So
 - **Giao tiếp mạng**: Python `socket` (TCP framing theo dòng UTF-8 & UDP Broadcast)
 - **Đồng thời (Concurrency)**: `threading`, `queue.Queue`, mô hình **Single-Writer Coordinator**
 - **Giao diện Desktop**: `Tkinter`, `ttk`, `Canvas`
-- **Cơ sở dữ liệu**: PostgreSQL `18` (Docker Compose) + `psycopg[binary]>=3.2,<4`, `python-dotenv>=1,<2` (kèm bộ SQL tham chiếu cho SQLite)
-- **Kiểm thử & Đo lường**: `unittest` (46 file unit test, 12 file integration test), `experiments/`
+- **Cơ sở dữ liệu**: Mặc định **SQLite3** chuẩn (`sqlite3 >= 3.37` `STRICT`, lưu tại `data/db/viettype.db` — không cần thư viện ngoài); tùy chọn mở rộng **PostgreSQL 18** (Docker Compose + `psycopg[binary]>=3.2,<4`, `python-dotenv>=1,<2` qua cờ `--postgres-accounts`)
+- **Kiểm thử & Đo lường**: `unittest` (47 file unit test, 13 file integration test), bộ kiểm thử black-box 17 ca (`tests/blackbox_suite.py`), `experiments/`
 - **Mạng & Quản lý mã nguồn**: Tailscale / LAN, Git & GitHub
 
 ---
@@ -66,7 +66,7 @@ Hệ thống xây dựng theo mô hình **Client–Server** sử dụng **TCP So
 ```mermaid
 flowchart LR
     C["Desktop Client (Tkinter, 4 Themes)"] <-->|"VTRP TCP 9012 / UDP 8012"| S["Server Single-Writer Coordinator"]
-    S <-->|"BackgroundWorkerPool & DbWriter"| DB[("PostgreSQL 18 + data/texts/")]
+    S <-->|"BackgroundWorkerPool & DbWriter"| DB[("SQLite3 / PostgreSQL 18 + data/texts/")]
     C --> Share["Gói dùng chung (common/ - NFC & VTRP)"]
     S --> Share
 ```
@@ -85,7 +85,7 @@ ltm15-viettype-race/
 ├── client/                    # Ứng dụng Desktop Tkinter (4 theme màu), ClientSession, Workers, Controllers & Views
 ├── database/                  # Schema & query chuẩn cho PostgreSQL và SQLite + script test SQLite
 ├── experiments/               # 3 thực nghiệm mạng (TCP RTT, UDP Loss, Progress Sync) & kết quả JSON/CSV
-├── tests/                     # 46 file unit test (505 ca) + 12 file integration test (94 ca)
+├── tests/                     # 47 file unit test (508 ca) + 13 file integration test (96 ca) + blackbox_suite.py (17 ca)
 ├── data/                      # Dữ liệu cục bộ runtime (văn bản .txt của Admin, ui_theme.json — không commit)
 ├── docker/                    # Cấu hình Docker (postgres, pgadmin)
 ├── docs/                      # Bộ tài liệu thiết kế dự án (đề bài gốc, SRS, Use Cases, Protocol, Kiến trúc, DB, Workflow, UI/UX)
@@ -162,17 +162,19 @@ Get-Content database/postgresql/02_solo_optional_postgresql.sql -Raw | docker co
 
 ### Chạy Server (Terminal 1)
 
-Chạy đầy đủ tính năng (TCP port `9012`, UDP Discovery port `8012`, cho phép Guest và tài khoản PostgreSQL):
+Chạy bằng **100% thư viện chuẩn Python 3.12 (SQLite3 mặc định tại `data/db/viettype.db` — không cần Docker/PostgreSQL)**:
+
+```powershell
+.\.venv\Scripts\python.exe -m server --port 9012 --udp-port 8012 --enable-guest
+```
+
+Chạy với **PostgreSQL 18 mở rộng (Docker Compose)** — yêu cầu đã cài `requirements.txt` và chạy `docker compose up -d`:
 
 ```powershell
 .\.venv\Scripts\python.exe -m server --port 9012 --udp-port 8012 --enable-guest --postgres-accounts
 ```
 
-*(Mẹo chạy demo nhanh không cần Docker/PostgreSQL — chỉ dùng chế độ Guest trên RAM):*
-
-```powershell
-.\.venv\Scripts\python.exe -m server --port 9012 --udp-port 8012 --enable-guest
-```
+*(Tùy chọn chạy chỉ trên RAM không lưu file DB: thêm cờ `--no-db` cùng `--enable-guest`.)*
 
 Các tham số dòng lệnh của Server (định nghĩa trong [`server/config.py`](server/config.py)):
 
@@ -184,8 +186,11 @@ Các tham số dòng lệnh của Server (định nghĩa trong [`server/config.p
 | `--server-name` | `"VietType Race"` | Tên Server quảng bá trong gói UDP `HERE` |
 | `--max-client` | `50` | Số kết nối đồng thời tối đa |
 | `--loss` | `0.0` | Xác suất mô phỏng mất gói UDP `HERE` (`0.0`–`1.0`, dùng cho thử nghiệm) |
-| `--enable-guest` | `False` | Bật đàm phán `HELLO` và cho phép đăng nhập `GUEST` |
-| `--postgres-accounts` | `False` | Bật đăng ký/đăng nhập/lưu trận đấu/quản trị qua PostgreSQL |
+| `--enable-guest` | `False` | Bật đàm phán `HELLO`, cho phép `GUEST` và tự bật SQLite3 mặc định (nếu không tắt bằng `--no-db`) |
+| `--sqlite-accounts` | `False` | Bật lưu trữ SQLite3 mặc định không mở đăng nhập `GUEST` |
+| `--sqlite-db` | `data/db/viettype.db` | Đường dẫn tệp cơ sở dữ liệu SQLite3 |
+| `--no-db` | `False` | Chạy chế độ bộ nhớ RAM không ghi cơ sở dữ liệu |
+| `--postgres-accounts` | `False` | Chuyển lưu trữ sang PostgreSQL 18 (thay cho SQLite3 mặc định) |
 
 ### Chạy Client (Terminal 2, 3, ...)
 
@@ -252,10 +257,13 @@ Sau khi `TcpTestSucceeded : True`, mở Client (`.\.venv\Scripts\python.exe -m c
 ### Chạy Bộ Kiểm thử Tự động (Unit & Integration Tests)
 
 ```powershell
-# Chạy toàn bộ 46 bộ unit test (505 ca)
+# Chạy bộ kiểm thử black-box một lệnh vào Server đang chạy (17 ca Đạt/SAI, có timeout mọi lần đọc)
+.\.venv\Scripts\python.exe -m tests.blackbox_suite --host 127.0.0.1 --port 9012
+
+# Chạy toàn bộ 47 bộ unit test (508 ca)
 .\.venv\Scripts\python.exe -m unittest discover -s tests/unit
 
-# Chạy toàn bộ 12 bộ integration test (94 ca; 82 ca non-DB Đạt 100%, 12 ca Postgres tự skip nếu chưa đặt LTM15_TEST_POSTGRES_DSN)
+# Chạy toàn bộ 13 bộ integration test (96 ca; 84 ca non-DB Đạt 100%, 12 ca Postgres tự skip nếu chưa đặt LTM15_TEST_POSTGRES_DSN)
 .\.venv\Scripts\python.exe -m unittest discover -s tests/integration
 
 # Chạy toàn bộ suite
@@ -307,5 +315,6 @@ Sau khi `TcpTestSucceeded : True`, mở Client (`.\.venv\Scripts\python.exe -m c
   - `feat/word-aligned-typing` (`1ea484a`): Nâng cấp so khớp gõ phím tiếng Việt neo theo từ & công thức Accuracy công bằng.
   - `feat/global-chat` (`741673f`): Bổ sung Kênh chat chung (`CHAT_GLOBAL` / `GLOBAL_MESSAGE`) kèm thông báo tin chưa đọc, hoàn thiện tài liệu Tailscale/mô phỏng mạng và bản nháp báo cáo.
   - `feat/weak-keys-and-ghost` (`c08ca2a` → PR `#8` `57713e7`): Bổ sung **Thống kê phím hay gõ sai** (`extract_char_mistakes`), **Đua với bóng ma (*Ghost Racer*)** trong Luyện tập cá nhân, **ghép từ DP chống thiếu/dư dấu cách giữa từ**, và **tối ưu đường đua `RaceCanvas` + khung nhập liệu cho phòng 4–8 người**.
-  - `fix/review-gaps` *(nhánh rà soát bổ sung từ `main`)*: Nâng cấp đa observer cho `ClientSession` (`LobbyController`, `PracticeController`, `ChatController` không làm rơi push event của nhau), thêm CLI `--host`/`--port`/`--udp-port`/`--selftest` cho Client, bổ sung integration test 2 người về đích đồng thời (`threading.Barrier(2)`), và mở rộng `experiments/` đo 8 người chơi + độ lệch `GO` (`go_skew_ms`) + thông tin `environment`.
-- **Quy định**: Không commit `.env`, `.venv/`, `.vscode/`, `__pycache__/`, `data/texts/*.txt`, `data/ui_theme.json`; mọi thay đổi giao thức/lõi phải vượt qua toàn bộ bộ test trước khi merge; nhóm tự điền `%` đóng góp và khai báo AI trong `bao_cao_nhap.md` khi xuất báo cáo PDF.
+  - `fix/review-gaps` (đã merge vào `main` tại PR `#9` `5a5c6fd`): Nâng cấp đa observer cho `ClientSession` (`LobbyController`, `PracticeController`, `ChatController`), thêm CLI `--host`/`--port`/`--udp-port`/`--selftest` cho Client, integration test 2 người về đích đồng thời (`threading.Barrier(2)`), và mở rộng `experiments/` đo 8 người chơi + độ lệch `GO` (`go_skew_ms`) + `environment`.
+  - `feat/sqlite-blackbox-report`: Bổ sung lưu trữ **SQLite3 mặc định (`data/db/viettype.db`)** dùng 100% thư viện chuẩn Python, giữ nguyên tùy chọn `--postgres-accounts`, tạo bộ kiểm thử black-box 1 lệnh 17 ca (`tests/blackbox_suite.py`), chụp 6 ảnh UI thực tế và xuất bản báo cáo PDF (`docs/11-report/Nhom15_BaoCao_LTM15.pdf`).
+- **Quy định**: Không commit `.env`, `.venv/`, `.vscode/`, `__pycache__/`, `data/texts/*.txt`, `data/db/`, `data/ui_theme.json`; mọi thay đổi giao thức/lõi phải vượt qua toàn bộ bộ test trước khi merge.
