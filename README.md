@@ -56,7 +56,7 @@ Hệ thống xây dựng theo mô hình **Client–Server** sử dụng **TCP So
 - **Đồng thời (Concurrency)**: `threading`, `queue.Queue`, mô hình **Single-Writer Coordinator**
 - **Giao diện Desktop**: `Tkinter`, `ttk`, `Canvas`
 - **Cơ sở dữ liệu**: PostgreSQL `18` (Docker Compose) + `psycopg[binary]>=3.2,<4`, `python-dotenv>=1,<2` (kèm bộ SQL tham chiếu cho SQLite)
-- **Kiểm thử & Đo lường**: `unittest` (45 file unit test, 12 file integration test), `experiments/`
+- **Kiểm thử & Đo lường**: `unittest` (46 file unit test, 12 file integration test), `experiments/`
 - **Mạng & Quản lý mã nguồn**: Tailscale / LAN, Git & GitHub
 
 ---
@@ -85,7 +85,7 @@ ltm15-viettype-race/
 ├── client/                    # Ứng dụng Desktop Tkinter (4 theme màu), ClientSession, Workers, Controllers & Views
 ├── database/                  # Schema & query chuẩn cho PostgreSQL và SQLite + script test SQLite
 ├── experiments/               # 3 thực nghiệm mạng (TCP RTT, UDP Loss, Progress Sync) & kết quả JSON/CSV
-├── tests/                     # 45 file unit test (501 ca) + 12 file integration test (93 ca)
+├── tests/                     # 46 file unit test (505 ca) + 12 file integration test (94 ca)
 ├── data/                      # Dữ liệu cục bộ runtime (văn bản .txt của Admin, ui_theme.json — không commit)
 ├── docker/                    # Cấu hình Docker (postgres, pgadmin)
 ├── docs/                      # Bộ tài liệu thiết kế dự án (đề bài gốc, SRS, Use Cases, Protocol, Kiến trúc, DB, Workflow, UI/UX)
@@ -190,9 +190,17 @@ Các tham số dòng lệnh của Server (định nghĩa trong [`server/config.p
 ### Chạy Client (Terminal 2, 3, ...)
 
 ```powershell
+# Mở giao diện Client (mặc định 127.0.0.1:9012, UDP 8012)
 .\.venv\Scripts\python.exe -m client
+
+# Mở giao diện Client điền sẵn địa chỉ/cổng tùy chọn
+.\.venv\Scripts\python.exe -m client --host 100.x.x.x --port 9012 --udp-port 8012
+
+# Kiểm tra kết nối mạng headless không cần màn hình (--selftest)
+.\.venv\Scripts\python.exe -m client --selftest --host 127.0.0.1 --port 9012
 ```
 
+- Tham số dòng lệnh của Client: `--host` (mặc định `127.0.0.1`), `--port` (mặc định `9012`), `--udp-port` (mặc định `8012`), `--selftest` (chạy `HELLO` + `GUEST` + `LIST_ROOMS` không mở Tkinter).
 - Test trên cùng máy hoặc cùng mạng LAN vật lý: nhập `127.0.0.1` cổng `9012` hoặc bấm **Tìm máy chủ LAN** (UDP port `8012`).
 - Test nhiều máy từ xa qua **Tailscale**: xem ngay mục 7 bên dưới.
 
@@ -244,10 +252,10 @@ Sau khi `TcpTestSucceeded : True`, mở Client (`.\.venv\Scripts\python.exe -m c
 ### Chạy Bộ Kiểm thử Tự động (Unit & Integration Tests)
 
 ```powershell
-# Chạy toàn bộ 45 bộ unit test (501 ca)
+# Chạy toàn bộ 46 bộ unit test (505 ca)
 .\.venv\Scripts\python.exe -m unittest discover -s tests/unit
 
-# Chạy toàn bộ 12 bộ integration test (93 ca; 12 ca Postgres tự skip nếu chưa đặt LTM15_TEST_POSTGRES_DSN)
+# Chạy toàn bộ 12 bộ integration test (94 ca; 82 ca non-DB Đạt 100%, 12 ca Postgres tự skip nếu chưa đặt LTM15_TEST_POSTGRES_DSN)
 .\.venv\Scripts\python.exe -m unittest discover -s tests/integration
 
 # Chạy toàn bộ suite
@@ -285,8 +293,8 @@ Sau khi `TcpTestSucceeded : True`, mở Client (`.\.venv\Scripts\python.exe -m c
    # Đo TCP RTT & Throughput với 8 client đồng thời (20 request/client)
    .\.venv\Scripts\python.exe -c "import json; from experiments.tcp_rtt_benchmark import run_tcp_rtt_benchmark; print(json.dumps(run_tcp_rtt_benchmark(clients=8, requests_per_client=20).to_dict(), indent=2))"
 
-   # Đo đồng bộ tiến độ PROGRESS -> RACE ở chu kỳ 100 ms và 200 ms
-   .\.venv\Scripts\python.exe -c "import json; from experiments.progress_sync_benchmark import run_progress_sync_benchmark; print(json.dumps(run_progress_sync_benchmark(interval_ms=200).to_dict(), indent=2))"
+   # Đo đồng bộ tiến độ PROGRESS -> RACE + độ lệch GO với 8 người chơi ở chu kỳ 200 ms
+   .\.venv\Scripts\python.exe -c "import json; from experiments.progress_sync_benchmark import run_progress_sync_benchmark; print(json.dumps(run_progress_sync_benchmark(interval_ms=200, players=8).to_dict(), indent=2))"
    ```
 
 ---
@@ -299,4 +307,5 @@ Sau khi `TcpTestSucceeded : True`, mở Client (`.\.venv\Scripts\python.exe -m c
   - `feat/word-aligned-typing` (`1ea484a`): Nâng cấp so khớp gõ phím tiếng Việt neo theo từ & công thức Accuracy công bằng.
   - `feat/global-chat` (`741673f`): Bổ sung Kênh chat chung (`CHAT_GLOBAL` / `GLOBAL_MESSAGE`) kèm thông báo tin chưa đọc, hoàn thiện tài liệu Tailscale/mô phỏng mạng và bản nháp báo cáo.
   - `feat/weak-keys-and-ghost` (`c08ca2a` → PR `#8` `57713e7`): Bổ sung **Thống kê phím hay gõ sai** (`extract_char_mistakes`), **Đua với bóng ma (*Ghost Racer*)** trong Luyện tập cá nhân, **ghép từ DP chống thiếu/dư dấu cách giữa từ**, và **tối ưu đường đua `RaceCanvas` + khung nhập liệu cho phòng 4–8 người**.
+  - `fix/review-gaps` *(nhánh rà soát bổ sung từ `main`)*: Nâng cấp đa observer cho `ClientSession` (`LobbyController`, `PracticeController`, `ChatController` không làm rơi push event của nhau), thêm CLI `--host`/`--port`/`--udp-port`/`--selftest` cho Client, bổ sung integration test 2 người về đích đồng thời (`threading.Barrier(2)`), và mở rộng `experiments/` đo 8 người chơi + độ lệch `GO` (`go_skew_ms`) + thông tin `environment`.
 - **Quy định**: Không commit `.env`, `.venv/`, `.vscode/`, `__pycache__/`, `data/texts/*.txt`, `data/ui_theme.json`; mọi thay đổi giao thức/lõi phải vượt qua toàn bộ bộ test trước khi merge; nhóm tự điền `%` đóng góp và khai báo AI trong `bao_cao_nhap.md` khi xuất báo cáo PDF.

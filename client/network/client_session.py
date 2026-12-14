@@ -181,14 +181,48 @@ class ClientSession:
 
         self._failure: Exception | None = None
 
+        self._observer_lock = threading.Lock()
         self._event_observer: Callable[[DecodedMessage], None] | None = None
+        self._event_observers: list[Callable[[DecodedMessage], None]] = []
+
+    def add_event_observer(
+        self,
+        observer: Callable[[DecodedMessage], None],
+    ) -> None:
+        """Subscribe an observer notified on every forwarded server event."""
+        with self._observer_lock:
+            if observer not in self._event_observers:
+                self._event_observers.append(observer)
+
+    def remove_event_observer(
+        self,
+        observer: Callable[[DecodedMessage], None],
+    ) -> None:
+        """Unsubscribe a previously registered server event observer."""
+        with self._observer_lock:
+            try:
+                self._event_observers.remove(observer)
+            except ValueError:
+                pass
 
     def set_event_observer(
         self,
         observer: Callable[[DecodedMessage], None] | None,
     ) -> None:
-        """Register an observer notified on every forwarded server event."""
-        self._event_observer = observer
+        """Register or clear a legacy single observer notified on server events."""
+        with self._observer_lock:
+            self._event_observer = observer
+
+    def _notify_event_observers(self, message: DecodedMessage) -> None:
+        with self._observer_lock:
+            observers: list[Callable[[DecodedMessage], None]] = []
+            if self._event_observer is not None:
+                observers.append(self._event_observer)
+            for observer in self._event_observers:
+                if observer not in observers:
+                    observers.append(observer)
+        for observer in observers:
+            observer(message)
 
     # ==============================================
     # 4. PUBLIC PROPERTIES
@@ -696,8 +730,8 @@ class ClientSession:
                 # responses to the application.
 
                 items.append(message)
-                if self._event_observer is not None and isinstance(message, DecodedMessage):
-                    self._event_observer(message)
+                if isinstance(message, DecodedMessage):
+                    self._notify_event_observers(message)
 
             else:
 

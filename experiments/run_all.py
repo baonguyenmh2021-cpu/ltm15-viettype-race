@@ -3,7 +3,9 @@
 import csv
 from datetime import UTC, datetime
 import json
+import os
 from pathlib import Path
+import platform
 
 from experiments.progress_sync_benchmark import run_progress_sync_benchmark
 from experiments.tcp_rtt_benchmark import run_tcp_rtt_benchmark
@@ -18,6 +20,7 @@ def run_all_experiments(
     udp_losses: tuple[float, ...] = (0.0, 0.25, 0.5),
     udp_trials: int = 4,
     sync_intervals_ms: tuple[int, ...] = (100, 200),
+    sync_players: tuple[int, ...] = (2, 8),
 ) -> dict[str, object]:
     """Execute TCP RTT, UDP loss, and Progress Sync benchmarks and write reports."""
     target_dir = Path(output_dir)
@@ -32,12 +35,18 @@ def run_all_experiments(
         for loss in udp_losses
     ]
     sync_results = [
-        run_progress_sync_benchmark(interval_ms=ms).to_dict()
+        run_progress_sync_benchmark(interval_ms=ms, players=players).to_dict()
+        for players in sync_players
         for ms in sync_intervals_ms
     ]
 
     summary = {
         "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        "environment": {
+            "os": platform.platform(),
+            "cpu_count": os.cpu_count(),
+            "python_version": platform.python_version(),
+        },
         "tcp_rtt": tcp_results,
         "udp_loss": udp_results,
         "progress_sync": sync_results,

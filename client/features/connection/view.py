@@ -44,7 +44,7 @@ from client.ui.theme import (
     save_theme_preference, set_active_theme, theme_widget,
 )
 from common.commands import ServerMessage
-from common.constants import PROTOCOL_VERSION
+from common.constants import DEFAULT_CLIENT_HOST, PROTOCOL_VERSION
 from common.enums import Difficulty, Role, RoomState
 from common.error_codes import ErrorCode
 from common.models import RaceResultItem, RoomSnapshot
@@ -55,7 +55,14 @@ LOGGER = logging.getLogger(__name__)
 
 
 class ConnectionView:
-    def __init__(self, root: tk.Tk, controller: ConnectionController, *, default_port: int) -> None:
+    def __init__(
+        self,
+        root: tk.Tk,
+        controller: ConnectionController,
+        *,
+        default_port: int,
+        default_host: str = DEFAULT_CLIENT_HOST,
+    ) -> None:
         self.root = root
         self.controller = controller
         self._result: ConnectionInfo | None = None
@@ -100,7 +107,7 @@ class ConnectionView:
                         else font.nametofont("TkDefaultFont").actual("family"))
         self._setup_styles()
 
-        self.host = tk.StringVar(root, value="127.0.0.1")
+        self.host = tk.StringVar(root, value=default_host)
         self.port = tk.StringVar(root, value=str(default_port))
         self.discovery_status = tk.StringVar(root, value="Chưa tìm máy chủ.")
         self.status = tk.StringVar(root, value="Chưa kết nối")
@@ -740,9 +747,13 @@ class ConnectionView:
         if self._chat_controller is not None:
             self._chat_controller.close()
             self._chat_controller = None
-        self._lobby_controller = None
+        if self._lobby_controller is not None:
+            self._lobby_controller.close()
+            self._lobby_controller = None
         self._ranking_controller = None
-        self._practice_controller = None
+        if self._practice_controller is not None:
+            self._practice_controller.close()
+            self._practice_controller = None
         self._identity = None
         self._last_race_mistakes = None
         self._active_tab = "lobby"
