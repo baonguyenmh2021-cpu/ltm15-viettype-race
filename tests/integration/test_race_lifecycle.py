@@ -422,6 +422,73 @@ class TestRaceLifecycleIntegration(unittest.TestCase):
             round((100.0 * passage.char_count) / len(guest_typed), 2),
         )
 
+    def test_concurrent_finish_barrier_assigns_unique_ranks(self) -> None:
+        raw_content = "Tiếng Việt có dấu đẹp lắm mỗi ngày cùng nhau luyện gõ phím nhanh hơn."
+        passage = TextPassage(
+            text_version_id="tv-barrier-1",
+            difficulty=Difficulty.EASY,
+            title="Đồng thời về đích",
+            content=raw_content,
+            char_count=len(raw_content),
+        )
+        runtime = self.start_runtime(
+            wait_timeout_seconds=30.0,
+            countdown_seconds=1,
+            race_timeout_seconds=30.0,
+            text_provider=TextProvider((passage,)),
+        )
+        _, host = self.open_guest(runtime, "An")
+        _, guest = self.open_guest(runtime, "Bình")
+
+        room = host.create_room(
+            name="Đua song song", capacity=2, room_type=RoomType.PUBLIC,
+            difficulty=Difficulty.EASY, password=None,
+        )
+        guest.join_room(room.room_id, None)
+        host.set_ready(room.room_id, True)
+        guest.set_ready(room.room_id, True)
+
+        host_events = self.collect_until(
+            host, lambda items: any(item.command is ServerMessage.GO for item in items),
+        )
+        self.collect_until(
+            guest, lambda items: any(item.command is ServerMessage.GO for item in items),
+        )
+        race_id = next(e.payload["race_id"] for e in host_events if e.command is ServerMessage.TEXT)
+
+        barrier = threading.Barrier(2)
+        results = {}
+        errors: list[BaseException] = []
+
+        def finish_concurrently(name: str, lobby: LobbyController) -> None:
+            try:
+                barrier.wait(timeout=5)
+                results[name] = lobby.submit_finish(race_id, passage.content)
+            except BaseException as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=finish_concurrently, args=("An", host))
+        t2 = threading.Thread(target=finish_concurrently, args=("Bình", guest))
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+
+        self.assertFalse(t1.is_alive())
+        self.assertFalse(t2.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual({results["An"].rank, results["Bình"].rank}, {1, 2})
+        self.assertEqual(
+            {results["An"].status, results["Bình"].status},
+            {ParticipantState.COMPLETED},
+        )
+
+        res_events = self.collect_until(
+            host, lambda items: any(item.command is ServerMessage.RESULT for item in items),
+        )
+        result_payload = next(item for item in res_events if item.command is ServerMessage.RESULT).payload
+        self.assertEqual([r["rank"] for r in result_payload["results"]], [1, 2])
+
 
 if __name__ == "__main__":
     unittest.main()

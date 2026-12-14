@@ -2,6 +2,7 @@
 
 import time
 from dataclasses import dataclass
+from threading import Lock
 
 from client.features.race.typing_engine import parse_char_mistakes
 from client.network.client_session import ClientSession, RequestSubmissionError
@@ -75,9 +76,18 @@ class RoomPage:
 class LobbyController:
     def __init__(self, session: ClientSession) -> None:
         self._session = session
+        self._event_lock = Lock()
         self._room_update: dict[str, object] | None = None
         self._race_events: list[DecodedMessage] = []
         self.last_finish_mistakes: tuple[tuple[str, int], ...] = ()
+        self._observing = hasattr(session, "add_event_observer")
+        if self._observing:
+            session.add_event_observer(self._on_session_event)
+
+    def close(self) -> None:
+        """Unsubscribe this controller from ClientSession push events."""
+        if self._observing and hasattr(self._session, "remove_event_observer"):
+            self._session.remove_event_observer(self._on_session_event)
 
     def list_rooms(
         self, *, page: int = 1, search: str = "", difficulty: Difficulty | None = None,
@@ -108,7 +118,8 @@ class LobbyController:
 
     def leave_room(self, room_id: str) -> None:
         self._request(ClientCommand.LEAVE, {"room_id": room_id})
-        self._room_update = None
+        with self._event_lock:
+            self._room_update = None
 
     def set_ready(self, room_id: str, ready: bool) -> bool:
         """Tell the server this player is (not) ready; returns the confirmed flag."""
@@ -177,8 +188,10 @@ class LobbyController:
         batch = self._session.poll()
         if batch.disconnected:
             raise ConnectionError("Kết nối với máy chủ đã bị ngắt.")
-        self._collect_updates(batch.items)
-        update, self._room_update = self._room_update, None
+        if not self._observing:
+            self._collect_updates(batch.items)
+        with self._event_lock:
+            update, self._room_update = self._room_update, None
         if update is None or update.get("room_id") != room_id:
             return None
         try:
@@ -188,23 +201,29 @@ class LobbyController:
 
     def poll_race_events(self) -> tuple[DecodedMessage, ...]:
         """Return and clear buffered race lifecycle events (TEXT, COUNTDOWN, GO, etc.)."""
-        if not self._race_events:
-            return ()
-        events = tuple(self._race_events)
-        self._race_events.clear()
-        return events
+        with self._event_lock:
+            if not self._race_events:
+                return ()
+            events = tuple(self._race_events)
+            self._race_events.clear()
+            return events
 
     def clear_pending_events(self) -> None:
-        self._room_update = None
-        self._race_events.clear()
+        with self._event_lock:
+            self._room_update = None
+            self._race_events.clear()
+
+    def _on_session_event(self, message: DecodedMessage) -> None:
+        self._collect_updates((message,))
 
     def _collect_updates(self, items: tuple[RequestResult | DecodedMessage, ...]) -> None:
-        for item in items:
-            if isinstance(item, DecodedMessage):
-                if item.command is ServerMessage.ROOM_UPDATE:
-                    self._room_update = item.payload
-                elif item.command in _RACE_EVENT_MESSAGES:
-                    self._race_events.append(item)
+        with self._event_lock:
+            for item in items:
+                if isinstance(item, DecodedMessage):
+                    if item.command is ServerMessage.ROOM_UPDATE:
+                        self._room_update = item.payload
+                    elif item.command in _RACE_EVENT_MESSAGES:
+                        self._race_events.append(item)
 
     def _request(self, command: ClientCommand, payload: dict[str, object]) -> dict[str, object]:
         if not self._session.is_ready:
@@ -230,7 +249,8 @@ class LobbyController:
             batch = self._session.poll()
             if batch.disconnected:
                 raise ConnectionError("Kết nối với máy chủ đã bị ngắt.")
-            self._collect_updates(batch.items)
+            if not self._observing:
+                self._collect_updates(batch.items)
             for item in batch.items:
                 if isinstance(item, RequestResult) and item.request == request:
                     return self._read_result(item, command)

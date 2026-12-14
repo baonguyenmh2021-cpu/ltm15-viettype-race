@@ -2,6 +2,7 @@
 
 import time
 from dataclasses import dataclass
+from threading import Lock
 
 from client.features.race.typing_engine import parse_char_mistakes
 from client.network.client_session import ClientSession, RequestSubmissionError
@@ -122,7 +123,16 @@ class PracticeController:
 
     def __init__(self, session: ClientSession) -> None:
         self._session = session
+        self._event_lock = Lock()
         self._events: list[DecodedMessage] = []
+        self._observing = hasattr(session, "add_event_observer")
+        if self._observing:
+            session.add_event_observer(self._on_session_event)
+
+    def close(self) -> None:
+        """Unsubscribe this controller from ClientSession push events."""
+        if self._observing and hasattr(self._session, "remove_event_observer"):
+            self._session.remove_event_observer(self._on_session_event)
 
     def start(self, difficulty: Difficulty, *, with_ghost: bool = True) -> PracticeStarted:
         data = self._request(
@@ -188,18 +198,25 @@ class PracticeController:
             batch = self._session.poll()
             if batch.disconnected:
                 raise ConnectionError("Kết nối với máy chủ đã bị ngắt.")
-            self._capture_events(batch.items)
-        events = tuple(self._events)
-        self._events.clear()
+            if not self._observing:
+                self._capture_events(batch.items)
+        with self._event_lock:
+            events = tuple(self._events)
+            self._events.clear()
         return events
 
     def clear_events(self) -> None:
-        self._events.clear()
+        with self._event_lock:
+            self._events.clear()
+
+    def _on_session_event(self, message: DecodedMessage) -> None:
+        self._capture_events((message,))
 
     def _capture_events(self, items: tuple[object, ...]) -> None:
-        for item in items:
-            if isinstance(item, DecodedMessage) and item.command in _PRACTICE_EVENTS:
-                self._events.append(item)
+        with self._event_lock:
+            for item in items:
+                if isinstance(item, DecodedMessage) and item.command in _PRACTICE_EVENTS:
+                    self._events.append(item)
 
     def _request(self, command: ClientCommand, payload: dict[str, object]) -> dict[str, object]:
         if not self._session.is_ready:
@@ -217,7 +234,8 @@ class PracticeController:
 
         while True:
             batch = self._session.poll()
-            self._capture_events(batch.items)
+            if not self._observing:
+                self._capture_events(batch.items)
             for item in batch.items:
                 if isinstance(item, RequestResult) and item.request == request:
                     return self._read_result(item)

@@ -272,9 +272,9 @@ Thay vì dùng khóa phân tán (`Lock`) chằng chịt trên từng đối tư�
 ## 5. Kiểm thử và Kết quả
 
 Hệ thống áp dụng kiểm thử tự động bằng `unittest` bao phủ toàn bộ 8 tầng kỹ thuật:
-- **Tổng hợp kết quả chạy thực tế trên nhánh `main` (sau khi hợp nhất PR `#8` — `57713e7`):**
-  - **Unit Tests (`tests/unit/` — 45 tệp):** **501/501 ca Đạt (OK)** (`0` lỗi, `0` failure).
-  - **Integration Tests (`tests/integration/` — 12 tệp nối socket TCP/UDP loopback thật):** **93 ca** (`81` ca không phụ thuộc PostgreSQL **Đạt 100%**, `12` ca kết nối DB thật trong `test_server_runtime.py` tự động `skip` khi không đặt biến môi trường `LTM15_TEST_POSTGRES_DSN`).
+- **Tổng hợp kết quả chạy thực tế trên nhánh `fix/review-gaps` (tách từ `main`):**
+  - **Unit Tests (`tests/unit/` — 46 tệp):** **505/505 ca Đạt (OK)** (`0` lỗi, `0` failure).
+  - **Integration Tests (`tests/integration/` — 12 tệp nối socket TCP/UDP loopback thật):** **94 ca** (`82` ca không phụ thuộc PostgreSQL **Đạt 100%**, `12` ca kết nối DB thật trong `test_server_runtime.py` tự động `skip` khi không đặt biến môi trường `LTM15_TEST_POSTGRES_DSN`).
 
 ### Bảng các nhóm ca kiểm thử trọng tâm (rút trích tiêu biểu)
 
@@ -285,11 +285,11 @@ Hệ thống áp dụng kiểm thử tự động bằng `unittest` bao phủ to
 | **TC-03** | Chuẩn hóa NFC vs NFD, ghép từ DP khi thiếu/dư ký tự & quên/thừa dấu cách, trích xuất phím sai | `test_scoring_and_progress.py` | Đạt |
 | **TC-04** | Sai trình tự lệnh: `FINISH` trước `GO`, `READY` sai trạng thái, `INVALID_FINISH_LENGTH` | `test_authorization.py`, `test_race_lifecycle.py` | Đạt (trả `ERR\|3`, `ERR\|306`) |
 | **TC-05** | Giới hạn tiến độ Client `ProgressLimiter` (`<= 5/s`) & gom `RACE` snapshot phía Server | `test_scoring_and_progress.py`, `test_race_lifecycle.py` | Đạt |
-| **TC-06** | Ngắt kết nối giữa trận → chuyển `DNF`, dọn phiên 1 lần, cho phép `REPLAY` | `test_race_lifecycle.py`, `test_application_lifecycle.py` | Đạt |
+| **TC-06** | Ngắt kết nối giữa trận → chuyển `DNF`; 2 người về đích đồng thời (`threading.Barrier(2)`) xếp hạng `{1, 2}` không trùng | `test_race_lifecycle.py`, `test_application_lifecycle.py` | Đạt |
 | **TC-07** | UDP Discovery `DISCOVER/HERE` tự retry khi mô phỏng mất gói | `test_udp_discovery.py`, `test_udp_discovery_retry.py` | Đạt |
 | **TC-08** | Phân quyền `PLAYER`/`GUEST`/`ADMIN`, chat phòng / riêng / chung (`CHAT_GLOBAL`) | `test_authorization.py`, `test_chat_online_flow.py`, `test_admin_and_performance_flow.py` | Đạt |
 | **TC-09** | Giao diện Tkinter: đổi 4 theme live, khóa paste, `RaceView` 4–8 người, `PracticeView` Ghost Racer & phím sai, `OnlineChatView` | `test_ui_theme.py`, `test_race_view.py`, `test_practice_engine.py`, `test_chat_and_online.py` | Đạt |
-| **TC-10** | Luồng Luyện tập đơn end-to-end: lưu `solo_results`, Ghost Racer (DB mock + RAM Guest) & `mistakes` | `test_practice_flow.py` | Đạt |
+| **TC-10** | Luồng Luyện tập đơn end-to-end (kể cả khi chia sẻ `ClientSession` đa observer với `LobbyController`): lưu `solo_results`, Ghost Racer & `mistakes`; Client CLI `--host`/`--port`/`--selftest` | `test_practice_flow.py`, `test_client_cli.py` | Đạt (3/3 lần lặp) |
 
 ---
 
@@ -306,30 +306,32 @@ Hệ thống áp dụng kiểm thử tự động bằng `unittest` bao phủ to
 
 | Số Client đồng thời | Số request/client | Tổng request | Tổng thời gian (s) | Thông lượng (req/s) | RTT min (ms) | RTT mean (ms) | RTT p95 (ms) | RTT max (ms) |
 |---|---|---|---|---|---|---|---|---|
-| **1** | 15 | 15 | 0.3173 | 47.28 | 20.747 | 21.024 | 21.210 | 21.509 |
-| **2** | 15 | 30 | 0.3229 | 92.90 | 20.598 | 21.146 | 22.183 | 22.799 |
-| **4** | 15 | 60 | 0.3273 | 183.33 | 20.473 | 21.195 | 22.385 | 22.757 |
+| **1** | 15 | 15 | 0.3138 | 47.80 | 20.488 | 20.820 | 21.196 | 21.218 |
+| **2** | 15 | 30 | 0.3141 | 95.50 | 20.391 | 20.796 | 21.274 | 21.538 |
+| **4** | 15 | 60 | 0.3187 | 188.25 | 20.318 | 20.901 | 21.492 | 21.611 |
 
-- **Nhận xét lý thuyết:** Khi tăng số client đồng thời từ 1 lên 4, độ trễ trung bình gần như không đổi (`21.024 ms` → `21.195 ms`, chênh chưa tới `0.2 ms`) nhờ mô hình `ReceiveWorker`/`SendWorker` đa luồng tách I/O song song với `ApplicationCoordinator`, giúp thông lượng tuyến tính từ `47.28` lên `183.33 req/s` mà không xuất hiện hiện tượng nghẽn cổ chai. *(Lưu ý: RTT nền ~20 ms trong bài đo phản ánh chu kỳ polling `20 ms` trong vòng lặp `poll()` của benchmark `ChatController._request`.)*
+- **Nhận xét lý thuyết:** Khi tăng số client đồng thời từ 1 lên 4, độ trễ trung bình gần như không đổi (`20.820 ms` → `20.901 ms`, chênh chưa tới `0.1 ms`) nhờ mô hình `ReceiveWorker`/`SendWorker` đa luồng tách I/O song song với `ApplicationCoordinator`, giúp thông lượng tuyến tính từ `47.80` lên `188.25 req/s` mà không xuất hiện hiện tượng nghẽn cổ chai. *(Lưu ý: RTT nền ~20 ms trong bài đo phản ánh chu kỳ polling `20 ms` trong vòng lặp `poll()` của benchmark `ChatController._request`.)*
 
 ### 6.2. Thí nghiệm 2 — Độ tin cậy UDP Discovery khi mô phỏng mất gói (`udp_loss_experiment.py`)
 
 | Tỷ lệ mất gói (`--loss`) | Số lần thử (`trials`) | Số lần tìm thấy Server | Tỷ lệ thành công | Thời gian trung bình (ms) |
 |---|---|---|---|---|
-| **0.00** (0%) | 4 | 4 | **100%** | 262.59 |
-| **0.25** (25%) | 4 | 4 | **100%** | 589.60 |
-| **0.50** (50%) | 4 | 4 | **100%** | 458.87 |
+| **0.00** (0%) | 4 | 4 | **100%** | 263.33 |
+| **0.25** (25%) | 4 | 4 | **100%** | 518.08 |
+| **0.50** (50%) | 4 | 4 | **100%** | 396.89 |
 
-- **Nhận xét lý thuyết:** Dù UDP là giao thức không tin cậy và Server giả lập mất tới `50%` gói `HERE`, việc Client lặp lại tối đa `4` lần gửi `DISCOVER` (`1 + 3` retry) đã đẩy xác suất thành công lý thuyết lên `1 - 0.5^4 = 93.75%` (thực nghiệm `4/4 = 100%`), đánh đổi bằng việc thời gian trung bình tăng từ `262.59 ms` lên ~`458–590 ms` do phải chờ hết timeout trước khi gửi lại.
+- **Nhận xét lý thuyết:** Dù UDP là giao thức không tin cậy và Server giả lập mất tới `50%` gói `HERE`, việc Client lặp lại tối đa `4` lần gửi `DISCOVER` (`1 + 3` retry) đã đẩy xác suất thành công lý thuyết lên `1 - 0.5^4 = 93.75%` (thực nghiệm `4/4 = 100%`), đánh đổi bằng việc thời gian trung bình tăng từ `263.33 ms` lên ~`397–518 ms` do phải chờ hết timeout trước khi gửi lại.
 
-### 6.3. Thí nghiệm 3 — Đồng bộ tiến độ `PROGRESS` → `RACE` (`progress_sync_benchmark.py`)
+### 6.3. Thí nghiệm 3 — Đồng bộ tiến độ `PROGRESS` → `RACE` và độ lệch `GO` (`progress_sync_benchmark.py`)
 
-| Chu kỳ gom `RACE` (`interval_ms`) | Tổng gói `PROGRESS` gửi (2 người chơi) | Số snapshot `RACE` nhận được | Thời lượng đo (ms) |
-|---|---|---|---|
-| **100.0 ms** | 10 | 8 | 500.25 |
-| **200.0 ms** *(mặc định hệ thống)* | 10 | 8 | 898.57 |
+| Số người chơi | Chu kỳ gom `RACE` (`interval_ms`) | Tổng gói `PROGRESS` gửi | Số snapshot `RACE` nhận được | Độ lệch `GO` (`go_skew_ms`) | Thời lượng đo (ms) |
+|---|---|---|---|---|---|
+| **2** | 100.0 ms | 10 | 8 | 0.250 | 590.26 |
+| **2** | 200.0 ms *(mặc định)* | 10 | 8 | 0.425 | 951.26 |
+| **8** | 100.0 ms | 40 | 32 | 5.692 | 931.22 |
+| **8** | 200.0 ms *(mặc định)* | 40 | 32 | 6.745 | 1168.08 |
 
-- **Nhận xét & mở rộng trước khi bảo vệ:** Việc gom broadcast theo chu kỳ `200 ms` giúp chặn trần tối đa `5 gói RACE/giây/phòng` bất kể có `2` hay `8` người chơi đang gõ liên tục. Khi demo thực tế/chuẩn bị số liệu bổ sung theo đúng gợi ý đề LTM15 trang 28, nhóm có thể chạy thêm phép đo với `8` người chơi so sánh giữa không giới hạn và giới hạn `5 gói/giây` cũng như độ lệch nhận `GO` trên 2–3 máy qua Tailscale (xem lệnh ở Mục 7).
+- **Nhận xét:** Ở quy mô tối đa **8 người chơi**, toàn bộ `40` lần gửi tiến độ được gom gọn còn trung bình `4` đợt broadcast `RACE`/phòng (`32` lượt nhận cộng dồn trên 8 client), giúp chặn trần tối đa `5 gói RACE/giây/phòng` dù có nhiều người gõ cùng lúc. Độ lệch thời điểm nhận `GO` giữa các client trên loopback đạt `0.250–0.425 ms` (2 người) và `5.692–6.745 ms` (8 người). Khi demo qua Tailscale trên 2–3 máy thật, nhóm có thể chạy thêm cùng benchmark hoặc `--selftest` để đối chiếu số liệu LAN/WAN thực tế.
 
 ---
 
@@ -342,9 +344,10 @@ Hệ thống áp dụng kiểm thử tự động bằng `unittest` bao phủ to
    ```powershell
    .\.venv\Scripts\python.exe -m server --port 9012 --udp-port 8012 --enable-guest --postgres-accounts
    ```
-4. Chạy Client (Terminal 2, 3, ...):
+4. Chạy Client hoặc kiểm tra kết nối headless (`--selftest`):
    ```powershell
-   .\.venv\Scripts\python.exe -m client
+   .\.venv\Scripts\python.exe -m client --host 127.0.0.1 --port 9012 --udp-port 8012
+   .\.venv\Scripts\python.exe -m client --selftest --host 127.0.0.1 --port 9012
    ```
 
 ### 7.2. Kiểm tra và kết nối nhiều máy qua Tailscale (khác mạng Wi-Fi / Internet)

@@ -121,11 +121,15 @@ class ChatController:
     def __init__(self, session: ClientSession) -> None:
         self._session = session
         self._events: queue.SimpleQueue[DecodedMessage] = queue.SimpleQueue()
-        if hasattr(session, "set_event_observer"):
+        if hasattr(session, "add_event_observer"):
+            session.add_event_observer(self._on_session_event)
+        elif hasattr(session, "set_event_observer"):
             session.set_event_observer(self._on_session_event)
 
     def close(self) -> None:
-        if hasattr(self._session, "set_event_observer"):
+        if hasattr(self._session, "remove_event_observer"):
+            self._session.remove_event_observer(self._on_session_event)
+        elif hasattr(self._session, "set_event_observer"):
             self._session.set_event_observer(None)
 
     def list_online(self) -> tuple[OnlineUser, ...]:
