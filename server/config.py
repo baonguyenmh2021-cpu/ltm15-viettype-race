@@ -31,6 +31,9 @@ from common.validators import (
 # 1. SERVER CONFIGURATION MODEL
 # ==================================================
 
+DEFAULT_SQLITE_DB_PATH = "data/db/viettype.db"
+
+
 @dataclass(frozen=True, slots=True)
 class ServerConfig:
     """Immutable network server configuration."""
@@ -44,10 +47,11 @@ class ServerConfig:
     loss: float = 0.0
     enable_guest: bool = False
     postgres_accounts: bool = False
+    sqlite_path: str | None = None
 
     @property
     def sessions_enabled(self) -> bool:
-        return self.enable_guest or self.postgres_accounts
+        return self.enable_guest or self.postgres_accounts or (self.sqlite_path is not None)
 
     @property
     def discovery_enabled(self) -> bool:
@@ -233,7 +237,25 @@ def parse_server_args(
     parser.add_argument(
         "--postgres-accounts",
         action="store_true",
-        help="Use PostgreSQL for account registration, login, and Guest name lookup.",
+        help="Use PostgreSQL for accounts, races, and admin instead of default SQLite.",
+    )
+
+    parser.add_argument(
+        "--sqlite-accounts",
+        action="store_true",
+        help="Use default SQLite persistence without enabling Guest sessions.",
+    )
+
+    parser.add_argument(
+        "--sqlite-db",
+        default=DEFAULT_SQLITE_DB_PATH,
+        help=f"SQLite database path when PostgreSQL is not enabled (default: {DEFAULT_SQLITE_DB_PATH}).",
+    )
+
+    parser.add_argument(
+        "--no-db",
+        action="store_true",
+        help="Disable persistent database storage (memory-only with --enable-guest).",
     )
 
     args = parser.parse_args(argv)
@@ -242,6 +264,28 @@ def parse_server_args(
         parser.error(
             "--loss requires --udp-port."
         )
+
+    if args.postgres_accounts and args.no_db:
+        parser.error(
+            "--postgres-accounts cannot be combined with --no-db."
+        )
+
+    if args.postgres_accounts and args.sqlite_accounts:
+        parser.error(
+            "--postgres-accounts cannot be combined with --sqlite-accounts."
+        )
+
+    if args.sqlite_accounts and args.no_db:
+        parser.error(
+            "--sqlite-accounts cannot be combined with --no-db."
+        )
+
+    use_sqlite = (
+        not args.postgres_accounts
+        and not args.no_db
+        and (args.enable_guest or args.sqlite_accounts)
+    )
+    sqlite_path = str(args.sqlite_db) if use_sqlite else None
 
     return ServerConfig(
         host=args.host,
@@ -252,4 +296,5 @@ def parse_server_args(
         loss=args.loss,
         enable_guest=args.enable_guest,
         postgres_accounts=args.postgres_accounts,
+        sqlite_path=sqlite_path,
     )
